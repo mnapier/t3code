@@ -109,6 +109,44 @@ it.effect("always grants pull-requests and gates browser and device access indep
   }),
 );
 
+it.effect(
+  "scopes each terminal credential to its turn and revokes it with the native session",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* makeRegistry(() => 1_000);
+      const { config } = yield* registry.issue({
+        threadId: ThreadId.make("cli-caller"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(["device"]),
+        subagent: true,
+      });
+      const native = config.authorizationHeader.slice("Bearer ".length);
+      const scope = yield* registry.resolve(native);
+      const first = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const terminal = yield* registry.issueTerminalToolSession(config);
+          if (!terminal) return yield* Effect.die("No terminal credential");
+          const cli = terminal.authorization.slice("Bearer ".length);
+          expect(cli).not.toBe(native);
+          expect(yield* registry.resolve(cli)).toEqual({
+            ...scope,
+            terminalToolSession: terminal.id,
+          });
+          return cli;
+        }),
+      );
+      const next = yield* registry.issueTerminalToolSession(config);
+      if (!next) return yield* Effect.die("No terminal credential");
+      const cli = next.authorization.slice("Bearer ".length);
+      expect(yield* registry.resolve(first)).toBeUndefined();
+      expect(yield* registry.resolve(cli)).toEqual({ ...scope, terminalToolSession: next.id });
+      yield* registry.revokeProviderSession(config.providerSessionId);
+      expect(yield* registry.resolve(cli)).toBeUndefined();
+      expect(yield* registry.resolve(native)).toBeUndefined();
+      expect(yield* registry.issueTerminalToolSession(config)).toBeUndefined();
+    }).pipe(Effect.scoped),
+);
+
 // regression: #3114 use bound host for MCP endpoint
 it.effect("builds MCP endpoints from the bound server host", () =>
   Effect.gen(function* () {

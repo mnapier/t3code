@@ -1224,6 +1224,12 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/scheduled-tasks",
   },
   {
+    id: "agent-cli-tool-fallback",
+    title: msg("T3 tool CLI fallback"),
+    to: "/settings/threads",
+    scope: "environment",
+  },
+  {
     id: "mcp-servers",
     title: msg("MCP servers"),
     to: "/settings/tools",

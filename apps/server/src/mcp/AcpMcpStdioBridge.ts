@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as McpSchema from "effect/ai/McpSchema";
 import { discardResponseBody, responsePayloads } from "@t3tools/shared/mcpResponsePayloads";
 
 import {
@@ -30,6 +31,7 @@ export class AcpMcpBridgeError extends Schema.TaggedError<AcpMcpBridgeError>()(
 ) {}
 
 const decodeRpcError = Schema.decodeUnknownOption(JsonRpcError);
+const decodeToolList = Schema.decodeUnknownEffect(McpSchema.ListToolsResult);
 
 const isAcpMcpBridgeError = Schema.is(AcpMcpBridgeError);
 
@@ -88,6 +90,8 @@ export interface McpToolSessionOptions {
 }
 
 export interface McpToolSession {
+  /** Every tool the session may call, across all `tools/list` pages. */
+  readonly list: Effect.Effect<ReadonlyArray<McpSchema.Tool>, AcpMcpBridgeError>;
   /** Resolves to the JSON-RPC `result` of `tools/call`, a `CallToolResult`. */
   readonly call: (
     tool: string,
@@ -121,6 +125,7 @@ export const mcpToolSession = (
       try: (signal) =>
         fetchImplementation(options.endpoint, {
           method: "POST",
+          redirect: "error",
           headers: { "content-type": "application/json", ...headers() },
           body: JSON.stringify(message),
           signal,
@@ -169,7 +174,11 @@ export const mcpToolSession = (
       ? Effect.void
       : Effect.tryPromise({
           try: () =>
-            fetchImplementation(options.endpoint, { method: "DELETE", headers: headers() }),
+            fetchImplementation(options.endpoint, {
+              method: "DELETE",
+              headers: headers(),
+              redirect: "error",
+            }),
           catch: bridgeError,
         }).pipe(Effect.flatMap(discardResponseBody), Effect.ignore),
   );
@@ -185,6 +194,17 @@ export const mcpToolSession = (
     });
     yield* send({ jsonrpc: "2.0", method: "notifications/initialized" });
     return {
+      list: Effect.gen(function* () {
+        const tools: Array<McpSchema.Tool> = [];
+        let cursor: string | undefined;
+        do {
+          const { result } = yield* request("tools/list", cursor === undefined ? {} : { cursor });
+          const page = yield* decodeToolList(result).pipe(Effect.mapError(bridgeError));
+          tools.push(...page.tools);
+          cursor = page.nextCursor;
+        } while (cursor !== undefined);
+        return tools;
+      }),
       call: (tool, args) =>
         request("tools/call", { name: tool, arguments: args }).pipe(
           Effect.map((envelope) => envelope.result),

@@ -61,7 +61,7 @@ import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
-import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
+import { HTML_RENDER_TOOL_NAME, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
 import {
   compactT3McpToolOutput,
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
@@ -329,6 +329,7 @@ const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const mcpSessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
@@ -399,7 +400,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       (Option.isSome(clients) && token.length > 0
         ? yield* clients.value.authenticate(request)
         : undefined);
-    if (!invocation) {
+    const terminalSessionClosed =
+      invocation?.terminalToolSession !== undefined &&
+      (invocation.thread === undefined ||
+        Option.isNone(mcpSessions) ||
+        (yield* mcpSessions.value.terminalToolsFor(
+          invocation.thread,
+          invocation.terminalToolSession,
+        )) === undefined);
+    if (!invocation || terminalSessionClosed) {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason:
           authorization === undefined
@@ -1355,26 +1364,42 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
       const toolName = options.tool.name;
-      // html_render tracks its own path/hash recovery with publish cleanup in HtmlRender.
-      if (toolName === HTML_RENDER_TOOL_NAME) {
-        return server.addTool(options);
-      }
       return server.addTool({
         ...options,
         // Untraced: withToolSpans already opens a span per tool call.
         handle: Effect.fnUntraced(function* (payload) {
-          const scopeOption = yield* Effect.serviceOption(
-            McpInvocationContext.McpInvocationContext,
+          const scope = Option.getOrUndefined(
+            yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
           );
-          const thread = Option.getOrUndefined(scopeOption)?.thread;
+          const thread = scope?.thread;
+          const terminal = scope?.terminalToolSession;
+          // Native clients recover html_render by the path or content they sent.
+          if (
+            thread === undefined ||
+            (terminal === undefined && toolName === HTML_RENDER_TOOL_NAME)
+          ) {
+            return yield* options.handle(payload);
+          }
+          const callbacks =
+            terminal !== undefined
+              ? yield* mcpSessions.value.terminalToolsFor(thread, terminal)
+              : undefined;
+          if (terminal !== undefined && callbacks === undefined) {
+            return {
+              isError: true,
+              content: [{ type: "text" as const, text: "This agent tool session has ended." }],
+            };
+          }
+          const publish =
+            callbacks === undefined ? undefined : yield* callbacks.captureResult(toolName);
           const epoch =
-            thread === undefined
+            terminal !== undefined
               ? undefined
               : yield* mcpSessions.value.toolResultEpoch(thread.threadId);
           return yield* options.handle(payload).pipe(
             Effect.onExit(
               Effect.fnUntraced(function* (exit) {
-                if (thread === undefined) return;
+                if (terminal !== undefined && publish === undefined) return;
                 if (exit._tag === "Success" && isInputRequired(exit.value)) {
                   return;
                 }
@@ -1384,7 +1409,10 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
                 const screenshot =
                   exit._tag === "Success" &&
                   SCREENSHOT_TOOLS.has(resolveT3McpToolId(toolName) ?? toolName) &&
-                  (yield* mcpSessions.value.areToolResultImagesRecovered(thread.providerInstanceId))
+                  (terminal !== undefined ||
+                    (yield* mcpSessions.value.areToolResultImagesRecovered(
+                      thread.providerInstanceId,
+                    )))
                     ? screenshotToolOutput(exit.value)
                     : undefined;
                 const output =
@@ -1392,6 +1420,13 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
                     ? (screenshot ?? compactT3McpToolOutput(toolName, exit.value))
                     : { isError: true };
                 if (output === undefined) return;
+                if (publish !== undefined) {
+                  const render = readHtmlRenderReference(output.htmlRender);
+                  if (render !== undefined) {
+                    yield* mcpSessions.value.takeHtmlRender(thread.threadId, {}, render);
+                  }
+                  return yield* publish(output);
+                }
                 yield* mcpSessions.value.recordToolResult(
                   thread.threadId,
                   toolName,

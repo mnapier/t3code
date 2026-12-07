@@ -13946,5 +13946,8 @@
       "v": "v"
     },
     " % använt vid det här laget"
-  ]
+  ],
+  "01b26a392aedeb76": "Agenters åtkomst till verktyg",
+  "30cf7fc528d1a190": "Använd T3 CLI när en agent inte kan komma åt T3 MCP-verktygen.",
+  "7dfe88c27fc8e41a": "T3 CLI som reserv"
 }

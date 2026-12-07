@@ -84,6 +84,7 @@ const runCli = (
     const calls: Array<Readonly<Record<string, unknown>>> = [];
     using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
       Effect.succeed({
+        list: Effect.die("no tool list expected"),
         call: (tool, input) => {
           calls.push(input);
           return call(tool, input);

@@ -185,6 +185,21 @@ afterEach(() => {
 });
 
 describe("SettingsServerControlsRouteScreen", () => {
+  it("saves CLI tool fallback for the environment", async () => {
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+
+    const fallback = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+      (button) => button.textContent === "T3 tool CLI fallback",
+    )!;
+    expect(fallback.getAttribute("aria-checked")).toBe("false");
+    await act(async () => fallback.click());
+
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      environmentId: "local",
+      input: { patch: { enableAgentCliToolFallback: true } },
+    });
+  });
+
   it("sends a draft saved during a pending write once that write settles", async () => {
     const pending = Promise.withResolvers<AsyncResult.Success<void>>();
     mocks.updateSettings.mockReturnValueOnce(pending.promise);

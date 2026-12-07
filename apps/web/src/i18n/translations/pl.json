@@ -24838,5 +24838,8 @@
   "ca834f7ebabb9f37": [["label"], ": wykorzystano ", ["used"], "% na ", ["accounts"], " kontach"],
   "39b83a62239554fc": "Zresetuj kierunek pasków limitów użycia do domyślnego",
   "1d28859f957f9a4b": "Wykorzystano",
-  "4817dcff4ca87b3a": ["Do tej pory wykorzystano ", ["elapsed"], "%"]
+  "4817dcff4ca87b3a": ["Do tej pory wykorzystano ", ["elapsed"], "%"],
+  "01b26a392aedeb76": "Dostęp agentów do narzędzi",
+  "30cf7fc528d1a190": "Używaj interfejsu CLI T3, gdy agent nie ma dostępu do narzędzi MCP T3.",
+  "7dfe88c27fc8e41a": "Interfejs CLI T3 jako rozwiązanie zapasowe"
 }

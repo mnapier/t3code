@@ -30,7 +30,16 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `t3 thread`   | Script threads on the host (`start`, `send`, `show`, `list`; supports `--wait`, `--json`, `--worktree`, `--provider`, `--model`, `--option`). See [Host scripts](./outside-agents.md#host-scripts-t3-thread). |
 | `t3 project`  | Manage projects on the host (e.g. `t3 project add <path> --track <folder>`).                                                                                                                                  |
+| `t3 tool`     | List, describe, or call T3's agent tools (`t3 tool`, `t3 tool <tool>`, `t3 tool <tool> '<json>'` or `-` for stdin).                                                                                           |
 | `t3 workflow` | Start and steer durable workflows (`start`, `list`, `show`, `resume`, `cancel`, `questions`, `signal`, `withdraw`, `hooks`, `store`). See [Workflows](./workflows.md).                                        |
+
+### T3 tool CLI fallback
+
+Turn on **T3 tool CLI fallback** in **Settings → Threads**. The setting is off by default and applies to all agent providers on that environment. When T3 MCP tools are unavailable, an agent can use the CLI command T3 supplies if its shell runs on the T3 host and can reach the T3 server.
+
+The command acts with the running thread's permissions. Approvals appear in the thread and `delegate_task` adds a linked subagent to its **Agents** tab. T3 issues access for the turn and clears it when the turn ends. The agent's shell permissions and sandbox still apply.
+
+In PowerShell, pipe JSON with `-` to preserve quotes. Image results include paths to temporary files the agent can open. Use `--full-result` to print the raw response with embedded images and other content blocks.
 
 ## Environments, auth, themes, and policy
 

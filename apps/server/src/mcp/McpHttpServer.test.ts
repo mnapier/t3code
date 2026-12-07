@@ -649,12 +649,14 @@ it.effect("keeps the snapshot text under the agent's output ceiling", () =>
 );
 
 it.effect(
-  "a tool asks a sessionless client for approval and reads the answer on the next call",
+  "routes sessionless approval replies from MCP and terminal approval replies from the thread",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
         const token = "providerTokenWithoutDots";
-        const scope: McpInvocationContext.McpInvocationScope = {
+        const terminalToken = "terminalTokenWithoutDots";
+        const terminalSessionId = "terminal-session";
+        const scope: McpInvocationContext.McpThreadInvocationScope = {
           environmentId,
           requestNamespace: "provider-session",
           thread: {
@@ -666,6 +668,22 @@ it.effect(
           capabilities: new Set(["orchestration"]),
           issuedAt: 1,
         };
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* sessions.set({
+          ...scope.thread,
+          environmentId,
+          endpoint: "http://127.0.0.1/mcp",
+          authorizationHeader: `Bearer ${token}`,
+          browserToolsAvailable: false,
+        });
+        const requested = yield* Deferred.make<string>();
+        const decision = yield* Deferred.make<boolean>();
+        yield* sessions.registerTerminalTools(terminalSessionId, {
+          accepts: () => Effect.succeed(true),
+          askApproval: ({ message }) =>
+            Deferred.succeed(requested, message).pipe(Effect.andThen(Deferred.await(decision))),
+          captureResult: () => Effect.undefined,
+        });
         const AskToolkit = Toolkit.make(
           Tool.make("ask", {
             description: "Asks for approval.",
@@ -698,8 +716,10 @@ it.effect(
               resolve: (presented) =>
                 Effect.succeed(
                   presented === token
-                    ? (scope as McpInvocationContext.McpThreadInvocationScope)
-                    : undefined,
+                    ? scope
+                    : presented === terminalToken
+                      ? { ...scope, terminalToolSession: terminalSessionId }
+                      : undefined,
                 ),
             }),
           ),
@@ -708,11 +728,10 @@ it.effect(
           disableListenLog: true,
           disableLogger: true,
         }).pipe(Layer.build);
-        const httpClient = (yield* HttpClient.HttpClient).pipe(
-          HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
-        );
-        const call = (clientCapabilities: object, continuation: object = {}) =>
+        const httpClient = yield* HttpClient.HttpClient;
+        const call = (clientCapabilities: object, continuation: object = {}, bearer = token) =>
           httpClient
+            .pipe(HttpClient.mapRequest(HttpClientRequest.bearerToken(bearer)))
             .post("/mcp", {
               headers: {
                 accept: "application/json, text/event-stream",
@@ -748,7 +767,7 @@ it.effect(
         const asked = yield* call(canAsk);
         expect(asked).toMatchObject({
           resultType: "input_required",
-          requestState: "state-1",
+          requestState: expect.stringMatching(/^state-1 request=/),
           inputRequests: {
             go: {
               method: "elicitation/create",
@@ -762,10 +781,10 @@ it.effect(
         });
         const answer = (action: string, requestState: string) =>
           call(canAsk, { inputResponses: { go: { action } }, requestState });
-        expect(yield* answer("accept", "state-1")).toMatchObject({
+        expect(yield* answer("accept", String(asked.requestState))).toMatchObject({
           structuredContent: { answer: "accepted" },
         });
-        expect(yield* answer("decline", "state-1")).toMatchObject({
+        expect(yield* answer("decline", String(asked.requestState))).toMatchObject({
           structuredContent: { answer: "declined" },
         });
         // An answer given for another state is not an answer to this question.
@@ -776,8 +795,21 @@ it.effect(
           structuredContent: { answer: "unavailable" },
         });
         expect(runs).toBe(6);
+        const fromTerminal = yield* call({}, {}, terminalToken).pipe(Effect.forkScoped);
+        expect(yield* Deferred.await(requested)).toBe("Run it?");
+        expect(fromTerminal.pollUnsafe()).toBeUndefined();
+        yield* Deferred.succeed(decision, false);
+        expect(yield* Fiber.join(fromTerminal)).toMatchObject({
+          structuredContent: { answer: "declined" },
+        });
+        expect(runs).toBe(7);
+        yield* sessions.clear(scope.thread.threadId);
+        const closed = yield* httpClient.get("/mcp", {
+          headers: { authorization: `Bearer ${terminalToken}` },
+        });
+        expect(closed.status).toBe(401);
       }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+    ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, McpProviderSessions.layer))),
 );
 
 it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize fallback", () =>

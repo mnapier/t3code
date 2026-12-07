@@ -18,6 +18,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   type RunId,
+  type RuntimeRequestId,
   ThreadId,
   type OrchestrationV2TurnItem,
   type ProviderThreadId,
@@ -36,6 +37,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -93,6 +95,7 @@ import {
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { canOfferTerminalTools, prepareTerminalToolTurn } from "./terminalToolTurn.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
@@ -364,6 +367,7 @@ interface LiveSessionEntry {
   >;
   readonly requestEventPermit: Semaphore.Semaphore;
   readonly scope: Scope.Closeable;
+  readonly terminalToolTurns: Map<string, Scope.Closeable>;
   /** Increases with every open, so a late release can tell a replacement took its session id. */
   readonly openGeneration: number;
   readonly idleGeneration: number;
@@ -486,6 +490,7 @@ export const layerWithOptions = (
   | CommandOutputHub.CommandOutputHub
   | EventSink.EventSinkV2
   | FileSystem.FileSystem
+  | Path.Path
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | McpSessionRegistry.McpSessionRegistry
@@ -500,6 +505,7 @@ export const layerWithOptions = (
     Effect.gen(function* () {
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
       const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
       const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
@@ -2295,25 +2301,28 @@ export const layerWithOptions = (
         providerSessionId: ProviderSessionId,
         providerThreadId: ProviderThreadId,
         runOrdinal: number,
+        runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
       ) =>
         withActivityError(
           providerSessionId,
           Effect.gen(function* () {
             const key = sessionKey(providerSessionId);
-            yield* Ref.update(sessions, (current) => {
+            const turnKey = busyTurnKey(providerThreadId, runOrdinal);
+            const terminalToolScope = yield* Ref.modify(sessions, (current) => {
               const entry = current.get(key);
-              if (entry === undefined) {
-                return current;
+              if (entry?.runtime !== runtime) {
+                return [undefined, current] as const;
               }
               const busyTurns = new Set(entry.busyTurns);
-              busyTurns.delete(busyTurnKey(providerThreadId, runOrdinal));
+              busyTurns.delete(turnKey);
               const updated = new Map(current);
               updated.set(key, {
                 ...entry,
                 busyTurns,
               });
-              return updated;
+              return [entry.terminalToolTurns.get(turnKey), updated] as const;
             });
+            if (terminalToolScope !== undefined) yield* Scope.close(terminalToolScope, Exit.void);
             yield* scheduleIdleReleaseInternal(providerSessionId);
             yield* scheduleThreadUnload(providerSessionId, providerThreadId);
           }),
@@ -2895,9 +2904,89 @@ export const layerWithOptions = (
         eventSubscribers: Ref.Ref<
           ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
         >,
+        sessionScope: Scope.Closeable,
+        terminalToolTurns: Map<string, Scope.Closeable>,
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
         const subscribeEvents = makeEventSubscription(eventSubscribers);
+        const pendingApprovals = new Map<RuntimeRequestId, Deferred.Deferred<boolean>>();
+        const cliFallbackEnabled = Option.isNone(serverSettings)
+          ? Effect.succeed(false)
+          : serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => settings.enableAgentCliToolFallback),
+              Effect.orElseSucceed(() => false),
+            );
+        const withTerminalToolInstructions = Effect.fn(
+          "ProviderSessionManager.withTerminalToolInstructions",
+        )(function* (input: ProviderAdapter.ProviderAdapterV2TurnInput) {
+          if (
+            input.message.text
+              .slice(input.inlineContextLength ?? 0)
+              .trimStart()
+              .startsWith("/") ||
+            !canOfferTerminalTools(input.runtimePolicy) ||
+            !(yield* cliFallbackEnabled)
+          )
+            return input;
+          const turnKey = busyTurnKey(input.providerThread.id, input.runOrdinal);
+          const previousToolScope = terminalToolTurns.get(turnKey);
+          const turnScope = yield* Scope.fork(sessionScope);
+          terminalToolTurns.set(turnKey, turnScope);
+          yield* Scope.addFinalizer(
+            turnScope,
+            Effect.sync(() => {
+              if (terminalToolTurns.get(turnKey) === turnScope) terminalToolTurns.delete(turnKey);
+            }),
+          );
+          if (previousToolScope !== undefined) yield* Scope.close(previousToolScope, Exit.void);
+          const instructions = yield* prepareTerminalToolTurn({
+            turn: input,
+            providerSessionId,
+            isEnabled: cliFallbackEnabled.pipe(
+              Effect.flatMap((enabled) =>
+                enabled
+                  ? Ref.get(sessions).pipe(
+                      Effect.map((entries) => {
+                        const entry = entries.get(sessionKey(providerSessionId));
+                        return (
+                          entry?.runtime === runtime &&
+                          entry.attachedThreadIds.has(input.threadId) &&
+                          entry.busyTurns.has(turnKey) &&
+                          terminalToolTurns.get(turnKey) === turnScope
+                        );
+                      }),
+                    )
+                  : Effect.succeed(false),
+              ),
+            ),
+            pendingApprovals,
+          }).pipe(
+            Effect.provideService(Scope.Scope, turnScope),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(McpProviderSessions.McpProviderSessions, mcpSessions),
+            Effect.provideService(McpSessionRegistry.McpSessionRegistry, mcpSessionRegistry),
+            Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
+            Effect.provideService(EventSink.EventSinkV2, eventSink),
+            Effect.provideService(IdAllocator.IdAllocatorV2, idAllocator),
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not prepare agent CLI tool access.", {
+                threadId: input.threadId,
+                cause,
+              }).pipe(Effect.as(undefined)),
+            ),
+          );
+          if (instructions === undefined) {
+            yield* Scope.close(turnScope, Exit.void);
+            return input;
+          }
+          const prefix = `<t3-code-cli-fallback>\n${instructions.trim()}\n</t3-code-cli-fallback>\n\n`;
+          return {
+            ...input,
+            inlineContextLength: prefix.length + (input.inlineContextLength ?? 0),
+            message: { ...input.message, text: prefix + input.message.text },
+          };
+        });
         const turnMetrics = (operation: string, model?: string) =>
           withMetrics({
             counter: providerTurnsTotal,
@@ -2966,7 +3055,12 @@ export const layerWithOptions = (
                   Exit.isFailure(exit)
                     ? observeActivity(
                         providerSessionId,
-                        markIdle(providerSessionId, input.providerThread.id, input.runOrdinal),
+                        markIdle(
+                          providerSessionId,
+                          input.providerThread.id,
+                          input.runOrdinal,
+                          runtime,
+                        ),
                       ).pipe(
                         // A failed start can leave its native thread gone (Claude rejecting a
                         // resume), so the next start must ask the adapter to resume it again.
@@ -3115,7 +3209,11 @@ export const layerWithOptions = (
           startTurn: (input) =>
             busyTurn(input, () =>
               agentFeedbackMode.pipe(
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap((agentFeedback) =>
+                  withTerminalToolInstructions({ ...input, agentFeedback }).pipe(
+                    Effect.flatMap((turn) => runtime.startTurn(turn)),
+                  ),
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -3167,9 +3265,12 @@ export const layerWithOptions = (
           respondToRuntimeRequest: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(
-                runtime
-                  .respondToRuntimeRequest(input)
-                  .pipe(turnMetrics("runtime-request-response")),
+                Effect.suspend(() => {
+                  const pending = pendingApprovals.get(input.requestId);
+                  return pending === undefined
+                    ? runtime.respondToRuntimeRequest(input)
+                    : Deferred.succeed(pending, input.decision === "accept").pipe(Effect.asVoid);
+                }).pipe(turnMetrics("runtime-request-response")),
               ),
             ),
         };
@@ -3461,6 +3562,7 @@ export const layerWithOptions = (
                     entry.runtime.providerSessionId,
                     event.providerThreadId,
                     event.runOrdinal,
+                    entry.runtime,
                   )
                 : metadataOnly
                   ? Effect.void
@@ -3805,7 +3907,13 @@ export const layerWithOptions = (
               const eventSubscribers = yield* Ref.make<
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
-              const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+              const terminalToolTurns = new Map<string, Scope.Closeable>();
+              const exposedRuntime = decorateRuntime(
+                runtime,
+                eventSubscribers,
+                sessionScope,
+                terminalToolTurns,
+              );
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
@@ -3823,6 +3931,7 @@ export const layerWithOptions = (
                 eventSubscribers,
                 requestEventPermit: yield* Semaphore.make(1),
                 scope: sessionScope,
+                terminalToolTurns,
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
                 idleGeneration: 0,
                 busyTurns: new Set(),

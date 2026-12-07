@@ -47,10 +47,12 @@ const sentState = (requestState: string) => {
 /** The calling thread and where its requests are kept, when the call comes from a thread. */
 const threadRequests = Effect.gen(function* () {
   const sessions = Option.getOrUndefined(yield* Effect.serviceOption(McpClientInput))?.sessions;
-  const thread = Option.getOrUndefined(
+  const scope = Option.getOrUndefined(
     yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
-  )?.thread;
-  return sessions === undefined || thread === undefined ? undefined : { sessions, thread };
+  );
+  return sessions === undefined || scope?.thread === undefined
+    ? undefined
+    : { sessions, thread: scope.thread, terminalToolSession: scope.terminalToolSession };
 });
 
 /**
@@ -82,9 +84,10 @@ export const answered = Effect.fn("McpClientInput.answered")(function* (key: str
   const context = Option.getOrUndefined(yield* Effect.serviceOption(McpSchema.McpRequestContext));
   const answer = context?.inputResponses?.[key];
   if (answer === undefined || context?.requestState === undefined) return undefined;
+  const requests = yield* threadRequests;
+  if (requests?.terminalToolSession !== undefined) return undefined;
   const { state, id } = sentState(context.requestState);
   if (answer.action === "accept") return { state, answer: yield* accepted(id, state) };
-  const requests = yield* threadRequests;
   if (requests !== undefined && id !== undefined) {
     yield* requests.sessions.forgetApprovalRequest(requests.thread.threadId, id);
   }
@@ -102,6 +105,15 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
   readonly message: string;
   readonly pushHooks?: ProviderApprovalPushHooks;
 }): Effect.fn.Return<Approval> {
+  const requests = yield* threadRequests;
+  if (requests?.terminalToolSession !== undefined) {
+    const terminal = yield* requests.sessions.terminalToolsFor(
+      requests.thread,
+      requests.terminalToolSession,
+    );
+    if (terminal === undefined) return "unavailable";
+    return (yield* terminal.askApproval(input)) ? "accepted" : "declined";
+  }
   const context = Option.getOrUndefined(yield* Effect.serviceOption(McpSchema.McpRequestContext));
   const elicitation = context?.clientCapabilities.elicitation;
   // The request is a form. A client that names no mode takes forms; one naming only URLs does not.
@@ -114,7 +126,6 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
   }
   const params = { mode: "form", message: input.message, requestedSchema: consentForm } as const;
   const pending = Option.getOrUndefined(yield* Effect.serviceOption(McpClientInput));
-  const requests = yield* threadRequests;
   // A thread's client hands its adapter the message and a server name to show. The request is
   // left with the thread's MCP session too, so the adapter knows T3 Code asked it and what it
   // names, and has where to leave the person's answer.

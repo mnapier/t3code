@@ -1,5 +1,6 @@
 import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -27,6 +28,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
+import * as TestConsole from "effect/testing/TestConsole";
+import { HttpRouter } from "effect/http";
+import { Command } from "effect/cli";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
@@ -56,6 +60,12 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { toolCommand } from "../cli/tool.ts";
+import * as Path from "effect/Path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -72,6 +82,7 @@ const localChild = (childThreadId: ThreadId | null): ThreadId => {
 // as JSON text, never as `structuredContent`.
 
 const parentThreadId = ThreadId.make("thread:mcp-orchestrator-parent");
+const environmentId = EnvironmentId.make("environment:mcp-replay");
 const projectId = ProjectId.make("project:mcp-orchestrator");
 const codexInstanceId = ProviderInstanceId.make("codex");
 const codexModel = "gpt-5.4";
@@ -85,6 +96,10 @@ const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadRes
 const longFollowupResult = "Long delegated follow-up line. ".repeat(1_500);
 
 const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDelegateTaskResult);
+const decodeDelegateCliResult = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestratorMcpDelegateTaskResult),
+);
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeThreadInterruptResult = Schema.decodeUnknownEffect(
   OrchestratorMcpThreadInterruptResult,
 );
@@ -209,9 +224,14 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
 
 describe("orchestrator MCP toolkit", () => {
   it.live.each([
-    { label: "distinct", result: queuedFollowupResult, latestSummary: queuedFollowupResult },
-    { label: "long", result: longFollowupResult, latestSummary: longFollowupResult },
-  ])("reports $label child results", ({ result, latestSummary }) =>
+    {
+      label: "distinct",
+      result: queuedFollowupResult,
+      latestSummary: queuedFollowupResult,
+      cli: true,
+    },
+    { label: "long", result: longFollowupResult, latestSummary: longFollowupResult, cli: false },
+  ])("reports $label child results (CLI delegation: $cli)", ({ result, latestSummary, cli }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("delegated-task-status");
       const rawTranscript = yield* readDelegatedTaskStatusTranscript(result);
@@ -265,8 +285,13 @@ describe("orchestrator MCP toolkit", () => {
           model: codexModel,
         }),
       ]);
-      const layerTest = layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      const layerTest = HttpRouter.serve(
+        McpHttpServer.layerMcpTransport(layerOrchestratorToolkit),
+        {
+          disableListenLog: true,
+          disableLogger: true,
+        },
+      ).pipe(
         Layer.provideMerge(layerOrchestration),
         Layer.provide(
           CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(transcript).pipe(
@@ -295,7 +320,18 @@ describe("orchestrator MCP toolkit", () => {
             HandoffTestkit.layerUnused,
           ),
         ),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provideMerge(McpProviderSessions.layer),
+        Layer.provideMerge(
+          McpSessionRegistry.layer.pipe(
+            Layer.provide(
+              Layer.mock(ServerEnvironment.ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(environmentId),
+              }),
+            ),
+          ),
+        ),
+        Layer.provide(NodeHttpServer.layerTest),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer)),
       );
 
       yield* Effect.gen(function* () {
@@ -347,19 +383,25 @@ describe("orchestrator MCP toolkit", () => {
             ),
           );
 
-        const invocation: McpInvocationContext.McpInvocationScope = {
-          environmentId: EnvironmentId.make("environment:mcp-replay"),
-          requestNamespace: "mcp-provider-session-replay-parent",
-          thread: {
-            threadId: parentThreadId,
-            providerSessionId: "mcp-provider-session-replay-parent",
-            providerInstanceId: codexInstanceId,
-          },
-          client: undefined,
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const { config } = yield* registry.issue({
+          threadId: parentThreadId,
+          providerInstanceId: codexInstanceId,
           capabilities: new Set(["orchestration"]),
-          issuedAt: 1,
-        };
-        const invoke = (name: string, args: Record<string, unknown>, scope = invocation) =>
+        });
+        yield* sessions.set(config);
+        const resolved = yield* registry.resolve(
+          config.authorizationHeader.slice("Bearer ".length),
+        );
+        const invocation = yield* Effect.fromOption(Option.fromNullishOr(resolved)).pipe(
+          Effect.orDie,
+        );
+        const invoke = (
+          name: string,
+          args: Record<string, unknown>,
+          scope: McpInvocationContext.McpInvocationScope = invocation,
+        ) =>
           server
             .callTool({ name, arguments: args })
             .pipe(
@@ -368,7 +410,7 @@ describe("orchestrator MCP toolkit", () => {
             );
 
         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
-        const delegatedCall = yield* invoke("delegate_task", {
+        const delegateArgs = {
           task: delegatedPrompt,
           target: {
             providerInstanceId: codexInstanceId,
@@ -376,10 +418,45 @@ describe("orchestrator MCP toolkit", () => {
           },
           mode: "async",
           clientRequestId: "delegate-codex-replay-1",
-        });
-        const delegatedStart = yield* decodeDelegateTaskResult(
-          delegatedCall.structuredContent,
-        ).pipe(Effect.orDie);
+        };
+        const delegatedStart = yield* cli
+          ? Effect.gen(function* () {
+              const terminal = yield* registry.issueTerminalToolSession(config);
+              if (terminal === undefined) return yield* Effect.die("Terminal credential missing");
+              yield* sessions.registerTerminalTools(terminal.id, {
+                accepts: () => Effect.succeed(true),
+                askApproval: () => Effect.die("Unexpected approval"),
+                captureResult: () => Effect.undefined,
+              });
+              const fs = yield* FileSystem.FileSystem;
+              const path = yield* Path.Path;
+              const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-tool-test-" });
+              const sessionFile = path.join(directory, "session.json");
+              yield* fs.writeFileString(
+                sessionFile,
+                encodeJson({
+                  endpoint: terminal.endpoint,
+                  authorization: terminal.authorization,
+                }),
+              );
+              yield* Command.runWith(toolCommand, { version: "0.0.0" })([
+                "--session-file",
+                sessionFile,
+                "mcp__t3-code__delegate_task",
+                encodeJson(delegateArgs),
+              ]).pipe(
+                Effect.provideService(HostProcess.Environment, {
+                  T3CODE_THREAD_ID: "ignored-shell-thread",
+                }),
+              );
+              const lines = yield* TestConsole.logLines;
+              expect(lines).toHaveLength(1);
+              return yield* decodeDelegateCliResult(lines[0]);
+            }).pipe(Effect.provide(TestConsole.layer))
+          : invoke("delegate_task", delegateArgs).pipe(
+              Effect.flatMap((call) => decodeDelegateTaskResult(call.structuredContent)),
+              Effect.orDie,
+            );
         expect(delegatedStart.childRunId).not.toBeNull();
         yield* orchestrator
           .streamStoredEventsFrom({
@@ -424,6 +501,7 @@ describe("orchestrator MCP toolkit", () => {
           localChild(delegated.childThreadId),
         );
         expect(delegatedChild.thread.lineage.relationshipToParent).toBe("subagent");
+        expect(delegatedChild.thread.lineage.parentThreadId).toBe(parentThreadId);
         expect(isProviderNativeSubagentThread(delegatedChild.thread)).toBe(false);
         const followupStartSequence = yield* orchestrator.getThreadEventSequence(
           localChild(delegated.childThreadId),

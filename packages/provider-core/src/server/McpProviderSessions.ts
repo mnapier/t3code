@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import type * as Scope from "effect/Scope";
 
 import type { McpProviderSessionConfig } from "./mcpSession.ts";
 import { randomUuidV4 } from "./randomUuid.ts";
@@ -56,6 +57,16 @@ export interface KeptApprovalRequest extends T3ApprovalRequest {
   readonly id: string;
   readonly approved?: boolean | undefined;
 }
+
+interface TerminalToolCallbacks {
+  readonly accepts: (providerSessionId: string) => Effect.Effect<boolean>;
+  readonly askApproval: (request: T3ApprovalRequest) => Effect.Effect<boolean>;
+  readonly captureResult: (
+    toolName: string,
+  ) => Effect.Effect<((output: Record<string, unknown>) => Effect.Effect<void>) | undefined>;
+}
+
+type TerminalToolCaller = Pick<McpProviderSessionConfig, "threadId" | "providerSessionId">;
 
 interface ToolResultState {
   readonly entries: ReadonlyMap<ThreadId, ReadonlyArray<KeptToolResult>>;
@@ -125,6 +136,14 @@ export class McpProviderSessions extends Context.Service<
       message: string,
     ) => Effect.Effect<KeptApprovalRequest | undefined>;
     readonly forgetApprovalRequest: (threadId: ThreadId, id: string) => Effect.Effect<void>;
+    readonly registerTerminalTools: (
+      terminalSessionId: string,
+      callbacks: TerminalToolCallbacks,
+    ) => Effect.Effect<void, never, Scope.Scope>;
+    readonly terminalToolsFor: (
+      caller: TerminalToolCaller,
+      terminalSessionId: string,
+    ) => Effect.Effect<TerminalToolCallbacks | undefined>;
     // An adapter that shows T3's own requests says so for its provider instance and passes on
     // each answer the person gave in the app. It is handed the message and no id, so the answer
     // counts for every request of the thread asking `message` that has none yet. For those
@@ -264,6 +283,7 @@ const make = Effect.gen(function* () {
     epochs: new Map(),
   });
   const approvalRequests = yield* Ref.make(new Map<ThreadId, ReadonlyArray<KeptApprovalRequest>>());
+  const terminalTools = yield* Ref.make(new Map<string, TerminalToolCallbacks>());
   const approvalRequestsShownBy = yield* Ref.make<ReadonlySet<ProviderInstanceId>>(new Set());
   const toolResultImagesRecoveredBy = yield* Ref.make<ReadonlySet<ProviderInstanceId>>(new Set());
   const withoutThread = <A>(kept: ReadonlyMap<ThreadId, A>, threadId: ThreadId) => {
@@ -283,6 +303,32 @@ const make = Effect.gen(function* () {
       ];
     });
   return McpProviderSessions.of({
+    registerTerminalTools: Effect.fn("McpProviderSessions.registerTerminalTools")(
+      function (terminalSessionId, callbacks) {
+        return Effect.acquireRelease(
+          Ref.update(terminalTools, (current) =>
+            new Map(current).set(terminalSessionId, callbacks),
+          ),
+          () =>
+            Ref.update(terminalTools, (current) => {
+              const next = new Map(current);
+              next.delete(terminalSessionId);
+              return next;
+            }),
+        );
+      },
+    ),
+    terminalToolsFor: Effect.fn("McpProviderSessions.terminalToolsFor")(function* (
+      { threadId, providerSessionId },
+      terminalSessionId,
+    ) {
+      const session = (yield* Ref.get(sessions)).get(threadId);
+      if (session?.providerSessionId !== providerSessionId) return undefined;
+      const callbacks = (yield* Ref.get(terminalTools)).get(terminalSessionId);
+      return callbacks !== undefined && (yield* callbacks.accepts(providerSessionId))
+        ? callbacks
+        : undefined;
+    }),
     set: Effect.fn("McpProviderSessions.set")(function* (config) {
       const current = yield* Ref.get(sessions);
       if (current.get(config.threadId)?.providerSessionId !== config.providerSessionId) {

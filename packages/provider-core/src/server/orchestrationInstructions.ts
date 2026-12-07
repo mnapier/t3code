@@ -35,6 +35,24 @@ export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
 ${t3CodeOrchestrationSections().join("\n\n")}
 `;
 
+/** `command` runs this install's scoped `t3 tool`, quoted for the host's shell. */
+export function t3ToolCliFallbackInstructions(input: {
+  readonly command: string;
+  readonly powerShellCommand?: string;
+}): string {
+  const { command } = input;
+  const powerShell =
+    input.powerShellCommand === undefined
+      ? ""
+      : ` In PowerShell, list tools with \`$env:ELECTRON_RUN_AS_NODE = '1'; ${input.powerShellCommand} | Write-Output\`. Add the tool name and arguments before \`| Write-Output\`. Pipe JSON through stdin with \`-\` on Windows. In Windows PowerShell 5.1, escape non-ASCII characters in piped JSON as \`\\uXXXX\`.`;
+  return `
+
+### T3 Code CLI fallback
+
+Prefer native T3 MCP tools and use the provider's tool discovery if available. If T3's MCP tools are unavailable, use this command in a shell on the T3 host if permitted. In Bash, \`${command}\` lists T3's tools, \`${command} <tool>\` prints a tool's input schema, and \`${command} <tool> '<json>'\` calls it. Pass \`-\` in place of the JSON to read it from stdin.${powerShell} Calls use this thread's permissions. For linked subagents, call \`orchestrator_capabilities\` before the first \`delegate_task\`, and use the returned options. Approvals appear in this thread. Open returned image paths with your file tools. Use \`--full-result\` for the raw tool response. Stop on a permission denial, and never replay a native call that returned an error or may have already run.
+`;
+}
+
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## T3 Code browser
@@ -64,9 +82,8 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
   "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
-// ACP only: some ACP agents accept the injected MCP server but never expose
-// its tools, so they need the terminal transport other harnesses never use.
-const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the T3 tools are absent and \`T3_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`. On Windows, run \`T3_ACP_MCP_CALL\` instead and pipe the JSON to stdin, as in PowerShell \`'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -\`, writing non-ASCII characters as \`\\uXXXX\` escapes.`;
+// Some ACP agents accept the injected MCP server but never expose its tools.
+const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: use the current turn’s T3 Code CLI fallback instructions when offered. Otherwise, if the T3 tools are absent and \`T3_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`. On Windows, run \`T3_ACP_MCP_CALL\` instead and pipe the JSON to stdin, as in PowerShell \`'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -\`, writing non-ASCII characters as \`\\uXXXX\` escapes.`;
 
 const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Default
 

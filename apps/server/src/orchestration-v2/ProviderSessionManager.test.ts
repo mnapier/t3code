@@ -524,6 +524,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly runtimeIdleTimeoutMs?: number;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+    readonly onStartTurn?: (
+      input: ProviderAdapter.ProviderAdapterV2TurnInput,
+    ) => Effect.Effect<void>;
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly unloads?: Queue.Queue<string>;
@@ -663,7 +666,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               ...current,
               resumeCount: current.resumeCount + 1,
             })).pipe(Effect.as(threadInput.providerThread)),
-          startTurn: () => options.startTurn ?? Effect.void,
+          startTurn: (input) => options.onStartTurn?.(input) ?? options.startTurn ?? Effect.void,
           resumeTurn: () => options.startTurn ?? Effect.void,
           compactThread: () => options.startTurn ?? Effect.void,
           steerTurn: () => Effect.void,
@@ -734,6 +737,7 @@ function layerTest(input: {
   readonly runtimeIdleTimeoutMs?: number;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+  readonly onStartTurn?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.Effect<void>;
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly unloads?: Queue.Queue<string>;
@@ -802,6 +806,7 @@ function layerTest(input: {
         ? {}
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
+      ...(input.onStartTurn === undefined ? {} : { onStartTurn: input.onStartTurn }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
@@ -2573,6 +2578,197 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and revocation", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const prompt = yield* Ref.make("");
+    const exercise = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const ids = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const registry = yield* McpSessionRegistry.McpSessionRegistry;
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-cli-tools");
+      const providerSessionId = ids.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      const providerThread = makeProviderThread({
+        threadId,
+        providerSessionId,
+        now,
+        idAllocator: ids,
+      });
+      const runId = ids.derive.run({ threadId, ordinal: 1 });
+      const rootNodeId = ids.derive.rootNode({ runId });
+      const attemptId = ids.derive.runAttempt({ runId, attemptOrdinal: 1 });
+      const providerTurnId = ids.derive.providerTurn({
+        driver: CODEX_DRIVER,
+        nativeTurnId: "cli-tools",
+      });
+      const messageId = MessageId.make("message:provider-session-manager-cli-tools");
+      const eventBase = {
+        threadId,
+        runId,
+        nodeId: rootNodeId,
+        driver: CODEX_DRIVER,
+        occurredAt: now,
+      };
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator: ids, threadId, now }),
+          {
+            ...eventBase,
+            type: "run.created",
+            id: yield* ids.allocate.event({ threadId }),
+            payload: {
+              id: runId,
+              threadId,
+              ordinal: 1,
+              providerInstanceId: modelSelection.instanceId,
+              modelSelection,
+              providerThreadId: providerThread.id,
+              userMessageId: messageId,
+              rootNodeId,
+              activeAttemptId: attemptId,
+              status: "running",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+          {
+            ...eventBase,
+            type: "provider-turn.updated",
+            id: yield* ids.allocate.event({ threadId }),
+            payload: {
+              id: providerTurnId,
+              providerThreadId: providerThread.id,
+              nodeId: rootNodeId,
+              runAttemptId: attemptId,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running",
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+        ],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const turnInput = {
+        appThread: yield* projections.getThread(threadId),
+        threadId,
+        runId,
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId,
+        rootNodeId,
+        providerThread,
+        message: {
+          createdBy: "user",
+          creationSource: "web",
+          messageId,
+          text: "hello",
+          attachments: [],
+        },
+        modelSelection,
+        runtimePolicy,
+      } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
+      yield* runtime.startTurn({
+        ...turnInput,
+        runtimePolicy: { ...runtimePolicy, interactionMode: "plan" },
+      });
+      assert.equal(yield* Ref.get(prompt), "hello");
+      yield* runtime.startTurn(turnInput);
+      const offered = yield* Ref.get(prompt);
+      const pathMatch = /--session-file (?:'([^']+)'|([^ `]+))/.exec(offered);
+      const sessionFile = pathMatch?.[1] ?? pathMatch?.[2];
+      assert.isDefined(sessionFile);
+      const { authorization } = JSON.parse(yield* fs.readFileString(sessionFile!));
+      assert.notInclude(offered, authorization);
+      const token = String(authorization).slice("Bearer ".length);
+      const scope = yield* registry.resolve(token);
+      assert.equal(scope?.thread.threadId, threadId);
+      assert.isDefined(scope?.terminalToolSession);
+      const callbacks = yield* sessions.terminalToolsFor(
+        scope!.thread,
+        scope!.terminalToolSession!,
+      );
+      assert.isDefined(callbacks);
+
+      const afterSequence = yield* eventSink.latestSequence({ threadId });
+      const answer = yield* callbacks!
+        .askApproval({ message: "Allow this tool?" })
+        .pipe(Effect.forkScoped);
+      const card = yield* eventSink.stream({ threadId, afterSequence }).pipe(
+        Stream.map(({ event }) => event),
+        Stream.filter((event) => event.type === "runtime-request.updated"),
+        Stream.runHead,
+      );
+      assert.isTrue(Option.isSome(card));
+      const request = Option.getOrThrow(card).payload;
+      assert.equal(request.providerTurnId, providerTurnId);
+      assert.equal(request.kind, "mcp-elicitation");
+      yield* runtime.respondToRuntimeRequest({ requestId: request.id, decision: "accept" });
+      assert.isTrue(yield* Fiber.join(answer));
+
+      const render = {
+        htmlRender: { attachmentId: "tool-result.html", title: "Chart", height: 420 },
+      };
+      const capture = yield* callbacks!.captureResult("html_render");
+      assert.isDefined(capture);
+      yield* capture!(render);
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
+      assert.deepEqual(turnItems.find((item) => item.type === "dynamic_tool")?.output, render);
+
+      const terminalDelivered = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      yield* Queue.offer(queue, {
+        type: "turn.terminal",
+        driver: CODEX_DRIVER,
+        providerThreadId: providerThread.id,
+        providerTurnId,
+        runOrdinal: 1,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      yield* Fiber.join(terminalDelivered);
+      assert.isFalse(yield* fs.exists(sessionFile!));
+      assert.isUndefined(yield* registry.resolve(token));
+      assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
+    });
+
+    yield* exercise.pipe(
+      Effect.provide(
+        Layer.merge(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            onStartTurn: (input) => Ref.set(prompt, input.message.text),
+            serverSettingsLayer: ServerSettings.layerTest({ enableAgentCliToolFallback: true }),
+          }),
+          NodeServices.layer,
+        ),
+      ),
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", () =>

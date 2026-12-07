@@ -5,6 +5,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -29,6 +30,13 @@ export interface McpIssuedCredential {
 
 export interface McpSessionRegistryShape {
   readonly issue: (request: McpCredentialRequest) => Effect.Effect<McpIssuedCredential>;
+  readonly issueTerminalToolSession: (
+    config: McpProviderSession.McpProviderSessionConfig,
+  ) => Effect.Effect<
+    { readonly id: string; readonly endpoint: string; readonly authorization: string } | undefined,
+    never,
+    Scope.Scope
+  >;
   readonly resolve: (
     rawToken: string,
   ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
@@ -50,6 +58,7 @@ interface AliveMark {
 
 interface CredentialRecord {
   readonly tokenHash: string;
+  readonly nativeTokenHash?: string;
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
   readonly lastAlive: AliveMark;
   /** Set when a request finds the token idle; only `touch` clears it, whatever the clocks do. */
@@ -174,6 +183,15 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     return yield* SynchronizedRef.modify(state, ({ records }) => {
       const record = records.get(tokenHash);
       if (!record || record.expired) return [undefined, { records }] as const;
+      if (record.nativeTokenHash !== undefined) {
+        const native = records.get(record.nativeTokenHash);
+        if (
+          native === undefined ||
+          native.expired ||
+          idleMs(native.lastAlive, alive) > livenessWindowMs
+        )
+          return [undefined, { records }] as const;
+      }
       if (idleMs(record.lastAlive, alive) > livenessWindowMs) {
         const next = new Map(records);
         next.set(tokenHash, { ...record, expired: true });
@@ -207,6 +225,47 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
 
   return McpSessionRegistry.of({
     issue,
+    issueTerminalToolSession: Effect.fn("McpSessionRegistry.issueTerminalToolSession")(
+      function* (config) {
+        const nativeTokenHash = yield* hashToken(
+          config.authorizationHeader.slice("Bearer ".length),
+        );
+        const id = yield* random.uuidV4();
+        const rawToken = yield* random
+          .randomBytes(32)
+          .pipe(Effect.map(tokenFromBytes), Effect.orDie);
+        const tokenHash = yield* hashToken(rawToken);
+        const lastAlive = yield* currentAliveMark;
+        return yield* Effect.acquireRelease(
+          SynchronizedRef.modify(state, ({ records }) => {
+            const native = records.get(nativeTokenHash);
+            if (
+              native === undefined ||
+              native.expired ||
+              idleMs(native.lastAlive, lastAlive) > livenessWindowMs ||
+              native.scope.thread.providerSessionId !== config.providerSessionId
+            )
+              return [undefined, { records }] as const;
+            const scope = { ...native.scope, terminalToolSession: id };
+            const next = new Map(records).set(tokenHash, {
+              tokenHash,
+              nativeTokenHash,
+              scope,
+              lastAlive,
+              expired: false,
+            });
+            return [
+              { id, endpoint, authorization: `Bearer ${rawToken}` },
+              { records: next },
+            ] as const;
+          }),
+          (session) =>
+            session === undefined
+              ? Effect.void
+              : revokeWhere((record) => record.tokenHash === tokenHash),
+        );
+      },
+    ),
     resolve,
     touch,
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
