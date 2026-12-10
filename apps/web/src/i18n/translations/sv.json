@@ -23046,8 +23046,5 @@
   "ca834f7ebabb9f37": [["label"], ": ", ["used"], " % använt över ", ["accounts"], " konton"],
   "39b83a62239554fc": "Återställ riktning för användningsgränsstaplar till standard",
   "1d28859f957f9a4b": "Använt",
-  "4817dcff4ca87b3a": [["elapsed"], " % använt vid det här laget"],
-  "01b26a392aedeb76": "Agenters åtkomst till verktyg",
-  "30cf7fc528d1a190": "Använd T3 CLI när en agent inte kan komma åt T3 MCP-verktygen.",
-  "7dfe88c27fc8e41a": "T3 CLI som reserv"
+  "4817dcff4ca87b3a": [["elapsed"], " % använt vid det här laget"]
 }

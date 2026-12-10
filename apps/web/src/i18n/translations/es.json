@@ -23205,8 +23205,5 @@
   "ca834f7ebabb9f37": [["label"], ": ", ["used"], " % usado entre ", ["accounts"], " cuentas"],
   "39b83a62239554fc": "Restablecer la dirección de las barras de límites de uso al valor predeterminado",
   "1d28859f957f9a4b": "Usado",
-  "4817dcff4ca87b3a": ["Debería haberse usado un ", ["elapsed"], "% a estas alturas"],
-  "01b26a392aedeb76": "Acceso de agentes a herramientas",
-  "30cf7fc528d1a190": "Usa la CLI de T3 cuando un agente no pueda acceder a las herramientas MCP de T3.",
-  "7dfe88c27fc8e41a": "CLI de T3 como alternativa"
+  "4817dcff4ca87b3a": ["Debería haberse usado un ", ["elapsed"], "% a estas alturas"]
 }

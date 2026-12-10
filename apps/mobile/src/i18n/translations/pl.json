@@ -15187,8 +15187,5 @@
       "v": "v"
     },
     "% wykorzystano do tej pory"
-  ],
-  "01b26a392aedeb76": "Dostęp agentów do narzędzi",
-  "30cf7fc528d1a190": "Używaj interfejsu CLI T3, gdy agent nie ma dostępu do narzędzi MCP T3.",
-  "7dfe88c27fc8e41a": "Interfejs CLI T3 jako rozwiązanie zapasowe"
+  ]
 }

@@ -708,15 +708,6 @@ export function ServerSettingsScreen() {
             {choices("defaultThreadEnvMode", m(msg("Default workspace")), WORKSPACE_CHOICES, true)}
             {choices("defaultRuntimeMode", m(msg("Default permissions")), RUNTIME_MODE_CHOICES)}
             {choices("responseStreamingMode", m(msg("Response streaming")), STREAMING_CHOICES)}
-            {projectSelected ? null : (
-              <GroupedSection title={m(msg("Agent tool access"))}>
-                {toggle(
-                  "enableAgentCliToolFallback",
-                  m(msg("T3 tool CLI fallback")),
-                  m(msg("Use the T3 CLI when an agent cannot access T3 MCP tools.")),
-                )}
-              </GroupedSection>
-            )}
             <GroupedSection title={m(msg("Preview browser"))}>
               {toggle(
                 "enableAgentBrowserAccess",

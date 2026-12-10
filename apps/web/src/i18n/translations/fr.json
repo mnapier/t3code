@@ -23312,8 +23312,5 @@
   "ca834f7ebabb9f37": [["label"], " : ", ["used"], " % utilisé sur ", ["accounts"], " comptes"],
   "39b83a62239554fc": "Réinitialiser le sens des barres de limite d’utilisation à la valeur par défaut",
   "1d28859f957f9a4b": "Utilisé",
-  "4817dcff4ca87b3a": [["elapsed"], " % utilisé à ce stade"],
-  "01b26a392aedeb76": "Accès des agents aux outils",
-  "30cf7fc528d1a190": "Utiliser la CLI de T3 lorsqu’un agent ne peut pas accéder aux outils MCP de T3.",
-  "7dfe88c27fc8e41a": "CLI T3 en secours"
+  "4817dcff4ca87b3a": [["elapsed"], " % utilisé à ce stade"]
 }

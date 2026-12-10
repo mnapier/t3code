@@ -13881,8 +13881,5 @@
       "v": "v"
     },
     "% used by now"
-  ],
-  "01b26a392aedeb76": "Agent tool access",
-  "30cf7fc528d1a190": "Use the T3 CLI when an agent cannot access T3 MCP tools.",
-  "7dfe88c27fc8e41a": "T3 tool CLI fallback"
+  ]
 }

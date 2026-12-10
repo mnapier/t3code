@@ -48,7 +48,7 @@ export const prepareTerminalToolTurn = Effect.fn("prepareTerminalToolTurn")(func
     "threadId" | "runId" | "attemptId" | "providerThread" | "rootNodeId"
   >;
   readonly providerSessionId: ProviderSessionId;
-  readonly isEnabled: Effect.Effect<boolean>;
+  readonly isCurrentTurn: Effect.Effect<boolean>;
   readonly pendingApprovals: Map<RuntimeRequestId, Deferred.Deferred<boolean>>;
 }) {
   const { threadId, runId, attemptId, providerThread, rootNodeId } = input.turn;
@@ -78,7 +78,7 @@ export const prepareTerminalToolTurn = Effect.fn("prepareTerminalToolTurn")(func
   yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined).pipe(Effect.asVoid));
   const runIsActive = Effect.gen(function* () {
     if (yield* Deferred.isDone(closed)) return false;
-    if (!(yield* input.isEnabled)) return false;
+    if (!(yield* input.isCurrentTurn)) return false;
     const run = yield* projections.getRun(threadId, runId);
     return run?.status === "running" && run.activeAttemptId === attemptId;
   }).pipe(Effect.orElseSucceed(() => false));

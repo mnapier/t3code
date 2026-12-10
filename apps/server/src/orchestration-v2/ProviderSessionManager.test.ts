@@ -2691,6 +2691,11 @@ it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and rev
         runtimePolicy: { ...runtimePolicy, interactionMode: "plan" },
       });
       assert.equal(yield* Ref.get(prompt), "hello");
+      yield* runtime.startTurn({
+        ...turnInput,
+        runtimePolicy: { ...runtimePolicy, sandboxPolicy: "read-only" },
+      });
+      assert.equal(yield* Ref.get(prompt), "hello");
       yield* runtime.startTurn(turnInput);
       const offered = yield* Ref.get(prompt);
       const pathMatch = /--session-file (?:'([^']+)'|([^ `]+))/.exec(offered);
@@ -2762,7 +2767,6 @@ it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and rev
             state,
             idleTimeoutMs: 60_000,
             onStartTurn: (input) => Ref.set(prompt, input.message.text),
-            serverSettingsLayer: ServerSettings.layerTest({ enableAgentCliToolFallback: true }),
           }),
           NodeServices.layer,
         ),
@@ -3630,6 +3634,7 @@ it.effect(
       const firstCheck = yield* Ref.make(true);
       const checkEntered = yield* Deferred.make<void>();
       const checkGate = yield* Deferred.make<void>();
+      const releaseRecorded = yield* Deferred.make<void>();
       const effect = Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -3670,7 +3675,11 @@ it.effect(
           modelSelection,
           runtimePolicy,
         });
-        yield* runtime.events.pipe(Stream.runDrain, Effect.forkScoped);
+        const terminal = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
         const appThread = (yield* projectionStore.getThreadProjection(threadId)).thread;
 
         yield* TestClock.adjust("1 second");
@@ -3719,8 +3728,9 @@ it.effect(
           failure: null,
           threadDisposition: "reusable",
         });
+        yield* Fiber.join(terminal);
         yield* TestClock.adjust("1 second");
-        yield* Effect.yieldNow;
+        yield* Deferred.await(releaseRecorded);
         assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
         assert.equal((yield* Ref.get(state)).closeCount, 1);
       });
@@ -3730,6 +3740,7 @@ it.effect(
           layerTest({
             state,
             idleTimeoutMs: 1000,
+            releaseRecorded,
             hasPendingBackgroundWork: Effect.uninterruptible(
               Effect.gen(function* () {
                 if (yield* Ref.getAndSet(firstCheck, false)) {

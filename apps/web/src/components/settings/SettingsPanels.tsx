@@ -2074,27 +2074,6 @@ export function ThreadsSettingsPanel() {
       <ProjectDefaultsSettings category="general" />
 
       {!isProjectScope ? (
-        <SettingsSection id="agent-tool-access" title={gt`Agent tool access`}>
-          <SettingsRow
-            serverScoped
-            settingKeys={["enableAgentCliToolFallback"]}
-            {...setting("agent-cli-tool-fallback")}
-            description={gt`Use the T3 CLI when an agent cannot access T3 MCP tools.`}
-            control={
-              <ScopedSwitch
-                settingKeys={["enableAgentCliToolFallback"]}
-                aria-label={gt`T3 tool CLI fallback`}
-                checked={settings.enableAgentCliToolFallback}
-                onCheckedChange={(enabled) =>
-                  updateSettings({ enableAgentCliToolFallback: enabled })
-                }
-              />
-            }
-          />
-        </SettingsSection>
-      ) : null}
-
-      {!isProjectScope ? (
         <SettingsSection id="snooze" title={gt`Snooze`}>
           <SnoozePresetsRow />
         </SettingsSection>

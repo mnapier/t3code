@@ -35,7 +35,7 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 
 ### T3 tool CLI fallback
 
-Turn on **T3 tool CLI fallback** in **Settings → Threads**. The setting is off by default and applies to all agent providers on that environment. When T3 MCP tools are unavailable, an agent can use the CLI command T3 supplies if its shell runs on the T3 host and can reach the T3 server.
+When native T3 MCP tools are unavailable, an agent can use the `t3 tool` command supplied with its turn. Its shell must run on the T3 host and be able to reach the T3 server.
 
 The command acts with the running thread's permissions. Approvals appear in the thread and `delegate_task` adds a linked subagent to its **Agents** tab. T3 issues access for the turn and clears it when the turn ends. The agent's shell permissions and sandbox still apply.
 

@@ -14138,8 +14138,5 @@
       "v": "v"
     },
     " % sollten jetzt verbraucht sein"
-  ],
-  "01b26a392aedeb76": "Agentenzugriff auf Tools",
-  "30cf7fc528d1a190": "Die T3-CLI verwenden, wenn ein Agent nicht auf die T3-MCP-Tools zugreifen kann.",
-  "7dfe88c27fc8e41a": "T3-CLI als Ausweichoption"
+  ]
 }

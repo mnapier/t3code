@@ -394,21 +394,6 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   ))}
                 </SettingsSection>
-                {projectSelected ? null : (
-                  <SettingsSection title={gt`Agent tool access`}>
-                    <SettingsSwitchRow
-                      icon="terminal"
-                      label={gt`T3 tool CLI fallback`}
-                      subtitle={managedSubtitle(
-                        "enableAgentCliToolFallback",
-                        gt`Use the T3 CLI when an agent cannot access T3 MCP tools.`,
-                      )}
-                      value={uniform("enableAgentCliToolFallback")}
-                      disabled={disabledFor("enableAgentCliToolFallback")}
-                      onValueChange={(value) => write({ enableAgentCliToolFallback: value })}
-                    />
-                  </SettingsSection>
-                )}
                 <SettingsSection title={gt`Preview browser`}>
                   <SettingsSwitchRow
                     icon="globe"

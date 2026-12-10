@@ -14145,8 +14145,5 @@
       "v": "v"
     },
     " % utilisé à ce stade"
-  ],
-  "01b26a392aedeb76": "Accès des agents aux outils",
-  "30cf7fc528d1a190": "Utiliser la CLI de T3 lorsqu’un agent ne peut pas accéder aux outils MCP de T3.",
-  "7dfe88c27fc8e41a": "CLI T3 en secours"
+  ]
 }

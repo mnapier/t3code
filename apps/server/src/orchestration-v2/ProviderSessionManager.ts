@@ -2910,12 +2910,6 @@ export const layerWithOptions = (
         const providerSessionId = runtime.providerSessionId;
         const subscribeEvents = makeEventSubscription(eventSubscribers);
         const pendingApprovals = new Map<RuntimeRequestId, Deferred.Deferred<boolean>>();
-        const cliFallbackEnabled = Option.isNone(serverSettings)
-          ? Effect.succeed(false)
-          : serverSettings.value.getSettings.pipe(
-              Effect.map((settings) => settings.enableAgentCliToolFallback),
-              Effect.orElseSucceed(() => false),
-            );
         const withTerminalToolInstructions = Effect.fn(
           "ProviderSessionManager.withTerminalToolInstructions",
         )(function* (input: ProviderAdapter.ProviderAdapterV2TurnInput) {
@@ -2924,8 +2918,7 @@ export const layerWithOptions = (
               .slice(input.inlineContextLength ?? 0)
               .trimStart()
               .startsWith("/") ||
-            !canOfferTerminalTools(input.runtimePolicy) ||
-            !(yield* cliFallbackEnabled)
+            !canOfferTerminalTools(input.runtimePolicy)
           )
             return input;
           const turnKey = busyTurnKey(input.providerThread.id, input.runOrdinal);
@@ -2942,22 +2935,16 @@ export const layerWithOptions = (
           const instructions = yield* prepareTerminalToolTurn({
             turn: input,
             providerSessionId,
-            isEnabled: cliFallbackEnabled.pipe(
-              Effect.flatMap((enabled) =>
-                enabled
-                  ? Ref.get(sessions).pipe(
-                      Effect.map((entries) => {
-                        const entry = entries.get(sessionKey(providerSessionId));
-                        return (
-                          entry?.runtime === runtime &&
-                          entry.attachedThreadIds.has(input.threadId) &&
-                          entry.busyTurns.has(turnKey) &&
-                          terminalToolTurns.get(turnKey) === turnScope
-                        );
-                      }),
-                    )
-                  : Effect.succeed(false),
-              ),
+            isCurrentTurn: Ref.get(sessions).pipe(
+              Effect.map((entries) => {
+                const entry = entries.get(sessionKey(providerSessionId));
+                return (
+                  entry?.runtime === runtime &&
+                  entry.attachedThreadIds.has(input.threadId) &&
+                  entry.busyTurns.has(turnKey) &&
+                  terminalToolTurns.get(turnKey) === turnScope
+                );
+              }),
             ),
             pendingApprovals,
           }).pipe(
