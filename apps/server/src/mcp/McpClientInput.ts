@@ -168,6 +168,9 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
     }
     return "declined";
   }
+  if (requests !== undefined && sent?.id !== undefined) {
+    yield* requests.sessions.forgetApprovalRequest(requests.thread.threadId, sent.id);
+  }
   const recorded = yield* record;
   yield* Ref.set(
     pending.request,
