@@ -245,7 +245,13 @@ describe("CodexAdapterV2 runtime policy", () => {
         CodexAdapterV2.buildCodexTurnStartParams({
           nativeThreadId: `native-workspace-${runtimeMode}`,
           codexInput: [{ type: "text", text: "test" }],
-          runtimePolicy: { runtimeMode, interactionMode: "default", cwd: "/work/app", workspace },
+          runtimePolicy: {
+            runtimeMode,
+            interactionMode: "default",
+            cwd: "/work/app",
+            workspace,
+            toolCliInstructions: "T3 tools from the shell",
+          },
           modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
           hasT3Mcp: false,
         });
@@ -258,7 +264,10 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.deepEqual((yield* build("approval-required")).sandboxPolicy, { type: "readOnly" });
       assert.deepEqual((yield* build("full-access")).sandboxPolicy, { type: "dangerFullAccess" });
       // The folder list reaches the model without T3 Code's MCP tools.
-      assert.deepEqual(Object.keys(autoAcceptEdits.additionalContext ?? {}), ["t3_code_workspace"]);
+      assert.deepEqual(Object.keys(autoAcceptEdits.additionalContext ?? {}), [
+        "t3_code_workspace",
+        "t3_code_tool_cli",
+      ]);
       assert.include(
         autoAcceptEdits.additionalContext?.["t3_code_workspace"]?.value,
         "- api (Git repository): /work/api",

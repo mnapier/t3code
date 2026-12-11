@@ -64,7 +64,6 @@ import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { toolCommand } from "../cli/tool.ts";
 import * as Path from "effect/Path";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
@@ -444,11 +443,7 @@ describe("orchestrator MCP toolkit", () => {
                 sessionFile,
                 "mcp__t3-code__delegate_task",
                 encodeJson(delegateArgs),
-              ]).pipe(
-                Effect.provideService(HostProcess.Environment, {
-                  T3CODE_THREAD_ID: "ignored-shell-thread",
-                }),
-              );
+              ]);
               const lines = yield* TestConsole.logLines;
               expect(lines).toHaveLength(1);
               return yield* decodeDelegateCliResult(lines[0]);

@@ -676,7 +676,7 @@ it.effect(
           browserToolsAvailable: false,
         });
         const requested = yield* Deferred.make<string>();
-        const decision = yield* Deferred.make<boolean>();
+        const decision = yield* Deferred.make<"unconfirmed">();
         yield* sessions.registerTerminalTools(terminalSessionId, {
           accepts: () => Effect.succeed(true),
           askApproval: ({ message }) =>
@@ -797,9 +797,9 @@ it.effect(
         const fromTerminal = yield* call({}, {}, terminalToken).pipe(Effect.forkScoped);
         expect(yield* Deferred.await(requested)).toBe("Run it?");
         expect(fromTerminal.pollUnsafe()).toBeUndefined();
-        yield* Deferred.succeed(decision, false);
+        yield* Deferred.succeed(decision, "unconfirmed");
         expect(yield* Fiber.join(fromTerminal)).toMatchObject({
-          structuredContent: { answer: "declined" },
+          structuredContent: { answer: "unconfirmed" },
         });
         expect(runs).toBe(7);
         yield* sessions.clear(scope.thread.threadId);

@@ -319,6 +319,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
         folders: [{ name: "api", path: "/repos/api", isGitRepository: true }],
         extraRoots: ["/repos/api"],
       },
+      toolCliInstructions: "T3 tools from the shell",
       attachmentsDir: "/attachments",
       settings: {
         ...AUTO_COMPACT_CLAUDE_SETTINGS,
@@ -341,7 +342,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     );
     assert.include(
       (options.systemPrompt as { readonly append?: string }).append,
-      "- api (Git repository): /repos/api\n</workspace_folders>",
+      "- api (Git repository): /repos/api\n</workspace_folders>\n\nT3 tools from the shell",
     );
     assert.deepEqual(options.plugins, [
       { type: "local", path: "./a" },

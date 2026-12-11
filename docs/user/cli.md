@@ -30,7 +30,6 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `t3 thread`   | Script threads on the host (`start`, `send`, `show`, `list`; supports `--wait`, `--json`, `--worktree`, `--provider`, `--model`, `--option`). See [Host scripts](./outside-agents.md#host-scripts-t3-thread). |
 | `t3 project`  | Manage projects on the host (e.g. `t3 project add <path> --track <folder>`).                                                                                                                                  |
-| `t3 tool`     | List, describe, or call T3's agent tools (`t3 tool`, `t3 tool <tool>`, `t3 tool <tool> '<json>'` or `-` for stdin).                                                                                           |
 | `t3 workflow` | Start and steer durable workflows (`start`, `list`, `show`, `resume`, `cancel`, `questions`, `signal`, `withdraw`, `hooks`, `store`). See [Workflows](./workflows.md).                                        |
 
 ### T3 tool CLI fallback

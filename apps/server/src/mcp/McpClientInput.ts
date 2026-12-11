@@ -26,8 +26,8 @@ export class McpClientInput extends Context.Service<
 /**
  * "asked": the request went out with this call's answer, so the handler ends now and runs again
  * when the client calls back. "unavailable": this client cannot ask a person anything.
- * "unconfirmed": the client replied that the person accepted, and T3 Code, which showed the
- * request to the person itself, has no approval from them for it.
+ * "unconfirmed": T3 Code, which shows the request to the person itself, has no answer from them
+ * for it, whatever the client replied.
  */
 export type Approval = "accepted" | "declined" | "unconfirmed" | "asked" | "unavailable";
 
@@ -111,8 +111,7 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
       requests.thread,
       requests.terminalToolSession,
     );
-    if (terminal === undefined) return "unavailable";
-    return (yield* terminal.askApproval(input)) ? "accepted" : "declined";
+    return terminal === undefined ? "unconfirmed" : yield* terminal.askApproval(input);
   }
   const context = Option.getOrUndefined(yield* Effect.serviceOption(McpSchema.McpRequestContext));
   const elicitation = context?.clientCapabilities.elicitation;

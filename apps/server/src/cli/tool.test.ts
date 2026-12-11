@@ -1,14 +1,7 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AuthSessionId } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as NetService from "@t3tools/shared/Net";
-import * as ConfigProvider from "effect/ConfigProvider";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import type * as McpSchema from "effect/ai/McpSchema";
 import * as TestConsole from "effect/testing/TestConsole";
@@ -16,38 +9,11 @@ import { Command } from "effect/cli";
 import { vi } from "vite-plus/test";
 
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
-import {
-  makePersistedServerRuntimeState,
-  persistServerRuntimeState,
-} from "../serverRuntimeState.ts";
-import { toolCommand, withCallingThread } from "./tool.ts";
+import { toolCommand } from "./tool.ts";
 
-const issued: Array<string> = [];
-const revoked: Array<string> = [];
 const scopedAddress = "http://127.0.0.1:12345/mcp";
 const scopedBearer = `Bearer ${"C".repeat(43)}`;
 const scopedSession = JSON.stringify({ endpoint: scopedAddress, authorization: scopedBearer });
-
-vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
-  return {
-    ...actual,
-    layerRuntime: Layer.mock(actual.EnvironmentAuth)({
-      issueMcpClientSession: (input) => {
-        issued.push(input.label);
-        return Effect.map(DateTime.now, (expiresAt) => ({
-          sessionId: AuthSessionId.make("tool-session"),
-          token: "synthetic-token",
-          expiresAt,
-        }));
-      },
-      revokeSession: (sessionId) => {
-        revoked.push(sessionId);
-        return Effect.succeed(true);
-      },
-    }),
-  };
-});
 
 const tool = (name: string, inputSchema: Record<string, unknown>) =>
   ({ name, description: `${name} description`, inputSchema }) as unknown as McpSchema.Tool;
@@ -66,7 +32,6 @@ const threadRead = tool("t3_thread_read", {
 const runTool = (
   args: ReadonlyArray<string>,
   options: {
-    readonly env?: NodeJS.ProcessEnv;
     readonly result?: unknown;
     readonly session?: string | null;
     readonly connectError?: string;
@@ -75,14 +40,7 @@ const runTool = (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-tool-" });
-    yield* persistServerRuntimeState({
-      path: path.join(baseDir, "userdata", "server-runtime.json"),
-      state: yield* makePersistedServerRuntimeState({
-        config: { host: "127.0.0.1", devUrl: undefined },
-        port: 3_773,
-      }),
-    });
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-tool-" });
     const calls: Array<{ tool: string; args: Readonly<Record<string, unknown>> }> = [];
     const connectionAttempts: Array<McpBridge.McpToolSessionOptions> = [];
     using _session = vi.spyOn(McpBridge, "mcpToolSession").mockImplementation((connection) => {
@@ -100,16 +58,15 @@ const runTool = (
         },
       });
     });
-    const sessionFile = path.join(baseDir, "session.json");
-    if (options.session !== undefined && options.session !== null) {
-      yield* fs.writeFileString(sessionFile, options.session);
+    const sessionFile = path.join(directory, "session.json");
+    if (options.session !== null) {
+      yield* fs.writeFileString(sessionFile, options.session ?? scopedSession);
     }
     const exit = yield* Command.runWith(toolCommand, { version: "0.0.0" })([
-      "--base-dir",
-      baseDir,
-      ...(options.session === undefined ? [] : ["--session-file", sessionFile]),
+      "--session-file",
+      sessionFile,
       ...args,
-    ]).pipe(Effect.provideService(HostProcess.Environment, options.env ?? {}), Effect.exit);
+    ]).pipe(Effect.exit);
     return {
       exit,
       calls,
@@ -117,27 +74,16 @@ const runTool = (
       lines: yield* TestConsole.logLines,
       errors: yield* TestConsole.errorLines,
     };
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        NetService.layer,
-        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
-      ),
-    ),
-  );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
-it.effect("lists tools, then revokes the session it signed in with", () =>
+it.effect("lists tools with the agent's own access", () =>
   Effect.gen(function* () {
-    issued.length = 0;
-    revoked.length = 0;
-    const { exit, lines } = yield* runTool([]);
+    const { exit, lines, connectionAttempts } = yield* runTool([]);
     assert.strictEqual(exit._tag, "Success");
     assert.deepStrictEqual(lines, ["link_pull_request", "t3_thread_read"]);
-    assert.deepStrictEqual(issued, ["t3 tool"]);
-    assert.deepStrictEqual(revoked, ["tool-session"]);
+    assert.deepStrictEqual(connectionAttempts, [
+      { endpoint: scopedAddress, authorization: scopedBearer, clientName: "t3-agent-cli" },
+    ]);
   }),
 );
 
@@ -153,57 +99,28 @@ it.effect("describes a tool by its server or Claude name", () =>
   }),
 );
 
-it.effect("calls a tool for the agent's thread and prints its structured result", () =>
+it.effect("calls a tool and prints its structured result", () =>
   Effect.gen(function* () {
-    const { exit, calls, lines } = yield* runTool(
-      ["link_pull_request", '{"url":"https://example.com/pr/1"}'],
-      { env: { T3CODE_THREAD_ID: "thread-7" } },
-    );
+    const args = { url: "https://example.com/pr/1" };
+    const { exit, calls, lines } = yield* runTool(["link_pull_request", JSON.stringify(args)]);
     assert.strictEqual(exit._tag, "Success");
-    assert.deepStrictEqual(calls, [
-      {
-        tool: "link_pull_request",
-        args: { url: "https://example.com/pr/1", threadId: "thread-7" },
-      },
-    ]);
+    assert.deepStrictEqual(calls, [{ tool: "link_pull_request", args }]);
     assert.deepStrictEqual(JSON.parse(String(lines.at(-1))), { linked: true });
   }),
 );
 
-it.effect("uses the scoped credential without signing in or trusting the shell's thread ID", () =>
+it.effect("rejects missing, malformed and expired agent access", () =>
   Effect.gen(function* () {
-    const issuedBefore = issued.length;
-    const { exit, calls, connectionAttempts } = yield* runTool(
-      ["link_pull_request", '{"url":"https://example.com/pr/1"}'],
-      { session: scopedSession, env: { T3CODE_THREAD_ID: "other-thread" } },
-    );
-    assert.strictEqual(exit._tag, "Success");
-    assert.lengthOf(issued, issuedBefore);
-    assert.deepStrictEqual(connectionAttempts, [
-      {
-        endpoint: scopedAddress,
-        authorization: scopedBearer,
-        clientName: "t3-agent-cli",
-      },
-    ]);
-    assert.deepStrictEqual(calls, [
-      { tool: "link_pull_request", args: { url: "https://example.com/pr/1" } },
-    ]);
-  }),
-);
-
-it.effect("rejects missing and expired agent access without signing in as the host", () =>
-  Effect.gen(function* () {
-    const issuedBefore = issued.length;
-    const disabled = yield* runTool([], { session: null });
-    assert.strictEqual(disabled.exit._tag, "Failure");
-    assert.include(disabled.errors.join("\n"), "unavailable for this agent session");
-    assert.isEmpty(disabled.connectionAttempts);
-    const expired = yield* runTool([], { session: scopedSession, connectError: "HTTP 401" });
+    for (const session of [null, "{}"]) {
+      const unusable = yield* runTool([], { session });
+      assert.strictEqual(unusable.exit._tag, "Failure");
+      assert.include(unusable.errors.join("\n"), "unavailable for this agent session");
+      assert.isEmpty(unusable.connectionAttempts);
+    }
+    const expired = yield* runTool([], { connectError: "HTTP 401" });
     assert.strictEqual(expired.exit._tag, "Failure");
     assert.include(expired.errors.join("\n"), "HTTP 401");
     assert.lengthOf(expired.connectionAttempts, 1);
-    assert.lengthOf(issued, issuedBefore);
   }),
 );
 
@@ -219,7 +136,7 @@ it.effect("provides readable images and preserves the complete response on reque
       structuredContent: { height: 320 },
     };
     const args = ["t3_thread_read", '{"threadId":"thread-1"}'];
-    const saved = yield* runTool(args, { session: scopedSession, result });
+    const saved = yield* runTool(args, { result });
     assert.strictEqual(saved.exit._tag, "Success");
     const output = JSON.parse(String(saved.lines.at(-1)));
     const path = output.content[1].path;
@@ -234,7 +151,7 @@ it.effect("provides readable images and preserves the complete response on reque
       ],
     });
 
-    const raw = yield* runTool(["--full-result", ...args], { session: scopedSession, result });
+    const raw = yield* runTool(["--full-result", ...args], { result });
     assert.strictEqual(raw.exit._tag, "Success");
     assert.deepStrictEqual(JSON.parse(String(raw.lines.at(-1))), result);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -262,18 +179,3 @@ it.effect("refuses arguments that are not a JSON object or a tool it does not ha
     assert.include(missing.errors.join("\n"), "no 'delegate_task' tool");
   }),
 );
-
-it("fills only an omitted, optional threadId", () => {
-  assert.deepStrictEqual(withCallingThread(linkPullRequest, { url: "u" }, "thread-7"), {
-    url: "u",
-    threadId: "thread-7",
-  });
-  assert.deepStrictEqual(
-    withCallingThread(linkPullRequest, { url: "u", threadId: "other" }, "thread-7"),
-    { url: "u", threadId: "other" },
-  );
-  assert.deepStrictEqual(withCallingThread(threadRead, {}, "thread-7"), {});
-  assert.deepStrictEqual(withCallingThread(linkPullRequest, { url: "u" }, undefined), {
-    url: "u",
-  });
-});

@@ -2228,7 +2228,11 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                         harness: "Muse Code",
                         model: session.model ?? undefined,
                         reasoningEffort: effort,
-                        runtimePolicy: turnInput.runtimePolicy,
+                        // Muse keeps this text with every message, too often for the CLI fallback.
+                        runtimePolicy: {
+                          ...turnInput.runtimePolicy,
+                          toolCliInstructions: undefined,
+                        },
                       }) +
                       (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
                   },

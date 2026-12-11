@@ -19,6 +19,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   ServerSettingsError,
   type ThreadToolOverrides,
@@ -49,6 +50,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   CodexProviderCapabilitiesV2,
@@ -502,6 +504,9 @@ function unimplemented(detail: string) {
   );
 }
 
+type StartedTurn = Pick<ProviderAdapter.ProviderAdapterV2TurnInput, "runtimePolicy"> &
+  Partial<Pick<ProviderAdapter.ProviderAdapterV2TurnInput, "message">>;
+
 const makeProviderAdapter = Effect.fnUntraced(function* (
   state: Ref.Ref<TestProviderRuntimeState>,
   options: {
@@ -524,9 +529,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly runtimeIdleTimeoutMs?: number;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
-    readonly onStartTurn?: (
-      input: ProviderAdapter.ProviderAdapterV2TurnInput,
-    ) => Effect.Effect<void>;
+    readonly onTurn?: (input: StartedTurn) => Effect.Effect<void>;
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly unloads?: Queue.Queue<string>;
@@ -666,8 +669,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
               ...current,
               resumeCount: current.resumeCount + 1,
             })).pipe(Effect.as(threadInput.providerThread)),
-          startTurn: (input) => options.onStartTurn?.(input) ?? options.startTurn ?? Effect.void,
-          resumeTurn: () => options.startTurn ?? Effect.void,
+          startTurn: (input) => options.onTurn?.(input) ?? options.startTurn ?? Effect.void,
+          resumeTurn: (input) => options.onTurn?.(input) ?? options.startTurn ?? Effect.void,
           compactThread: () => options.startTurn ?? Effect.void,
           steerTurn: () => Effect.void,
           interruptTurn: () =>
@@ -737,7 +740,7 @@ function layerTest(input: {
   readonly runtimeIdleTimeoutMs?: number;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
-  readonly onStartTurn?: (input: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.Effect<void>;
+  readonly onTurn?: (input: StartedTurn) => Effect.Effect<void>;
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly unloads?: Queue.Queue<string>;
@@ -806,7 +809,7 @@ function layerTest(input: {
         ? {}
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
-      ...(input.onStartTurn === undefined ? {} : { onStartTurn: input.onStartTurn }),
+      ...(input.onTurn === undefined ? {} : { onTurn: input.onTurn }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
@@ -880,7 +883,12 @@ function layerTest(input: {
         ),
       ),
     ),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  ).pipe(
+    Layer.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-session-manager-" }),
+    ),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
 }
 
 const fakeHttpServer = HttpServer.HttpServer.of({
@@ -2583,7 +2591,7 @@ it.effect(
 it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and revocation", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
-    const prompt = yield* Ref.make("");
+    const lastTurn = yield* Ref.make<StartedTurn | undefined>(undefined);
     const exercise = Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const eventSink = yield* EventSink.EventSinkV2;
@@ -2680,30 +2688,42 @@ it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and rev
           createdBy: "user",
           creationSource: "web",
           messageId,
-          text: "hello",
+          text: "/Users/me/app.ts is broken",
           attachments: [],
         },
         modelSelection,
         runtimePolicy,
       } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
-      yield* runtime.startTurn({
-        ...turnInput,
-        runtimePolicy: { ...runtimePolicy, interactionMode: "plan" },
-      });
-      assert.equal(yield* Ref.get(prompt), "hello");
-      yield* runtime.startTurn({
-        ...turnInput,
-        runtimePolicy: { ...runtimePolicy, sandboxPolicy: "read-only" },
-      });
-      assert.equal(yield* Ref.get(prompt), "hello");
+      // Agents keep the instructions past the turn, so every turn gives the same ones.
+      const offeredInstructions = Ref.get(lastTurn).pipe(
+        Effect.map((turn) => turn?.runtimePolicy.toolCliInstructions),
+      );
       yield* runtime.startTurn(turnInput);
-      const offered = yield* Ref.get(prompt);
+      assert.equal((yield* Ref.get(lastTurn))?.message?.text, turnInput.message.text);
+      const offered = (yield* offeredInstructions)!;
+      assert.isDefined(offered);
       const pathMatch = /--session-file (?:'([^']+)'|([^ `]+))/.exec(offered);
-      const sessionFile = pathMatch?.[1] ?? pathMatch?.[2];
+      const sessionFile = (pathMatch?.[1] ?? pathMatch?.[2])!;
       assert.isDefined(sessionFile);
-      const { authorization } = JSON.parse(yield* fs.readFileString(sessionFile!));
-      assert.notInclude(offered, authorization);
-      const token = String(authorization).slice("Bearer ".length);
+      for (const policy of [{ interactionMode: "plan" }, { sandboxPolicy: "read-only" }] as const) {
+        yield* runtime.startTurn({
+          ...turnInput,
+          runtimePolicy: { ...runtimePolicy, ...policy },
+        });
+        assert.equal(yield* offeredInstructions, offered);
+        assert.isFalse(yield* fs.exists(sessionFile));
+      }
+      yield* runtime.startTurn(turnInput);
+      assert.equal(yield* offeredInstructions, offered);
+      const readToken = fs
+        .readFileString(sessionFile)
+        .pipe(
+          Effect.map((contents) =>
+            String(JSON.parse(contents).authorization).slice("Bearer ".length),
+          ),
+        );
+      const token = yield* readToken;
+      assert.notInclude(offered, token);
       const scope = yield* registry.resolve(token);
       assert.equal(scope?.thread.threadId, threadId);
       assert.isDefined(scope?.terminalToolSession);
@@ -2713,21 +2733,34 @@ it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and rev
       );
       assert.isDefined(callbacks);
 
-      const afterSequence = yield* eventSink.latestSequence({ threadId });
-      const answer = yield* callbacks!
-        .askApproval({ message: "Allow this tool?" })
-        .pipe(Effect.forkScoped);
-      const card = yield* eventSink.stream({ threadId, afterSequence }).pipe(
-        Stream.map(({ event }) => event),
-        Stream.filter((event) => event.type === "runtime-request.updated"),
-        Stream.runHead,
-      );
-      assert.isTrue(Option.isSome(card));
-      const request = Option.getOrThrow(card).payload;
+      const ask = (message: string) =>
+        Effect.gen(function* () {
+          const afterSequence = yield* eventSink.latestSequence({ threadId });
+          const answer = yield* callbacks!.askApproval({ message }).pipe(Effect.forkScoped);
+          const card = yield* eventSink.stream({ threadId, afterSequence }).pipe(
+            Stream.map(({ event }) => event),
+            Stream.filter((event) => event.type === "runtime-request.updated"),
+            Stream.runHead,
+          );
+          assert.isTrue(Option.isSome(card));
+          return { answer, request: Option.getOrThrow(card).payload };
+        });
+      const cards = projections
+        .getThreadRecords(threadId, ["turnItems"])
+        .pipe(
+          Effect.map(({ turnItems }) =>
+            turnItems.flatMap((item) => (item.type === "approval_request" ? [item.status] : [])),
+          ),
+        );
+      const { answer, request } = yield* ask("Allow this tool?");
       assert.equal(request.providerTurnId, providerTurnId);
       assert.equal(request.kind, "mcp-elicitation");
+      // The agent's shell gives up on the command; the person answers later.
+      yield* Fiber.interrupt(answer);
+      assert.deepEqual(yield* cards, ["waiting"]);
       yield* runtime.respondToRuntimeRequest({ requestId: request.id, decision: "accept" });
-      assert.isTrue(yield* Fiber.join(answer));
+      assert.equal(yield* callbacks!.askApproval({ message: "Allow this tool?" }), "accepted");
+      assert.lengthOf(yield* cards, 1);
 
       const render = {
         htmlRender: { attachmentId: "tool-result.html", title: "Chart", height: 420 },
@@ -2737,6 +2770,34 @@ it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and rev
       yield* capture!(render);
       const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"]);
       assert.deepEqual(turnItems.find((item) => item.type === "dynamic_tool")?.output, render);
+
+      // Another thread keeps the session, so stopping this turn must end its access by itself.
+      const siblingThread = { ...providerThread, id: ProviderThreadId.make("sibling") };
+      yield* runtime.startTurn({
+        ...turnInput,
+        providerThread: siblingThread,
+        runtimePolicy: { ...runtimePolicy, interactionMode: "plan" },
+      });
+      const second = yield* ask("Allow another?");
+      assert.isFalse(
+        yield* manager.releaseUnlessBusy({
+          providerSessionId,
+          ownProviderThreadIds: [providerThread.id],
+          throughRunOrdinal: 1,
+          reason: "manual_shutdown",
+        }),
+      );
+      assert.equal(yield* Fiber.join(second.answer), "unconfirmed");
+      assert.include(yield* cards, "cancelled");
+      assert.isFalse(yield* fs.exists(sessionFile));
+      assert.isUndefined(yield* registry.resolve(token));
+
+      const { message: _message, ...resumed } = turnInput;
+      yield* runtime.resumeTurn!({ ...resumed, messageId });
+      assert.equal(yield* offeredInstructions, offered);
+      const resumedToken = yield* readToken;
+      assert.notEqual(resumedToken, token);
+      assert.isDefined(yield* registry.resolve(resumedToken));
 
       const terminalDelivered = yield* runtime.events.pipe(
         Stream.filter((event) => event.type === "turn.terminal"),
@@ -2755,8 +2816,8 @@ it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and rev
         threadDisposition: "reusable",
       });
       yield* Fiber.join(terminalDelivered);
-      assert.isFalse(yield* fs.exists(sessionFile!));
-      assert.isUndefined(yield* registry.resolve(token));
+      assert.isFalse(yield* fs.exists(sessionFile));
+      assert.isUndefined(yield* registry.resolve(resumedToken));
       assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
     });
 
@@ -2766,7 +2827,7 @@ it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and rev
           layerTest({
             state,
             idleTimeoutMs: 60_000,
-            onStartTurn: (input) => Ref.set(prompt, input.message.text),
+            onTurn: (input) => Ref.set(lastTurn, input),
           }),
           NodeServices.layer,
         ),

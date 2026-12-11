@@ -73,6 +73,7 @@ import {
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ServerConfig from "../config.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -95,7 +96,7 @@ import {
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
-import { canOfferTerminalTools, prepareTerminalToolTurn } from "./terminalToolTurn.ts";
+import { prepareTerminalToolTurn, type TerminalToolTurnInput } from "./terminalToolTurn.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
@@ -488,6 +489,7 @@ export const layerWithOptions = (
   | EventSink.EventSinkV2
   | FileSystem.FileSystem
   | Path.Path
+  | ServerConfig.ServerConfig
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | McpSessionRegistry.McpSessionRegistry
@@ -503,6 +505,7 @@ export const layerWithOptions = (
       const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      const serverConfig = yield* ServerConfig.ServerConfig;
       const mcpSessionRegistry = yield* McpSessionRegistry.McpSessionRegistry;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
@@ -1694,6 +1697,14 @@ export const layerWithOptions = (
             candidate.requestEventPermit.withPermits(1),
           );
           if (outcome === "changed") return yield* removeLiveEntry(input);
+          const own = input.keepIfBusyOtherThan;
+          if (outcome === "kept" && own !== undefined) {
+            yield* Effect.forEach(
+              [...candidate.terminalToolTurns].filter(([turnKey]) => isOwnBusyTurn(turnKey, own)),
+              ([, scope]) => Scope.close(scope, Exit.void),
+              { discard: true },
+            );
+          }
           return [
             outcome === "removed" ? Option.some(candidate) : Option.none<LiveSessionEntry>(),
             releasedAt,
@@ -2732,17 +2743,9 @@ export const layerWithOptions = (
         const providerSessionId = runtime.providerSessionId;
         const subscribeEvents = makeEventSubscription(eventSubscribers);
         const pendingApprovals = new Map<RuntimeRequestId, Deferred.Deferred<boolean>>();
-        const withTerminalToolInstructions = Effect.fn(
-          "ProviderSessionManager.withTerminalToolInstructions",
-        )(function* (input: ProviderAdapter.ProviderAdapterV2TurnInput) {
-          if (
-            input.message.text
-              .slice(input.inlineContextLength ?? 0)
-              .trimStart()
-              .startsWith("/") ||
-            !canOfferTerminalTools(input.runtimePolicy)
-          )
-            return input;
+        const withTerminalTools = Effect.fn("ProviderSessionManager.withTerminalTools")(function* <
+          T extends TerminalToolTurnInput,
+        >(input: T) {
           const turnKey = busyTurnKey(input.providerThread.id, input.runOrdinal);
           const previousToolScope = terminalToolTurns.get(turnKey);
           const turnScope = yield* Scope.fork(sessionScope);
@@ -2754,8 +2757,9 @@ export const layerWithOptions = (
             }),
           );
           if (previousToolScope !== undefined) yield* Scope.close(previousToolScope, Exit.void);
-          const instructions = yield* prepareTerminalToolTurn({
+          const toolCliInstructions = yield* prepareTerminalToolTurn({
             turn: input,
+            stateDir: serverConfig.stateDir,
             providerSessionId,
             isCurrentTurn: Ref.get(sessions).pipe(
               Effect.map((entries) => {
@@ -2778,23 +2782,10 @@ export const layerWithOptions = (
             Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
             Effect.provideService(EventSink.EventSinkV2, eventSink),
             Effect.provideService(IdAllocator.IdAllocatorV2, idAllocator),
-            Effect.catch((cause) =>
-              Effect.logWarning("Could not prepare agent CLI tool access.", {
-                threadId: input.threadId,
-                cause,
-              }).pipe(Effect.as(undefined)),
-            ),
           );
-          if (instructions === undefined) {
-            yield* Scope.close(turnScope, Exit.void);
-            return input;
-          }
-          const prefix = `<t3-code-cli-fallback>\n${instructions.trim()}\n</t3-code-cli-fallback>\n\n`;
-          return {
-            ...input,
-            inlineContextLength: prefix.length + (input.inlineContextLength ?? 0),
-            message: { ...input.message, text: prefix + input.message.text },
-          };
+          return toolCliInstructions === undefined
+            ? input
+            : { ...input, runtimePolicy: { ...input.runtimePolicy, toolCliInstructions } };
         });
         const turnMetrics = (operation: string, model?: string) =>
           withMetrics({
@@ -3001,7 +2992,7 @@ export const layerWithOptions = (
             busyTurn(input, () =>
               agentFeedbackMode.pipe(
                 Effect.flatMap((agentFeedback) =>
-                  withTerminalToolInstructions({ ...input, agentFeedback }).pipe(
+                  withTerminalTools({ ...input, agentFeedback }).pipe(
                     Effect.flatMap((turn) => runtime.startTurn(turn)),
                   ),
                 ),
@@ -3013,7 +3004,8 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                    withTerminalTools(input).pipe(
+                      Effect.flatMap((turn) => runtime.resumeTurn!(turn)),
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -3023,7 +3015,9 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    // Claude can open its process here, and that process keeps its instructions.
+                    withTerminalTools(input).pipe(
+                      Effect.flatMap((turn) => runtime.compactThread!(turn)),
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),

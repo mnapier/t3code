@@ -60,7 +60,10 @@ export interface KeptApprovalRequest extends T3ApprovalRequest {
 
 interface TerminalToolCallbacks {
   readonly accepts: (providerSessionId: string) => Effect.Effect<boolean>;
-  readonly askApproval: (request: T3ApprovalRequest) => Effect.Effect<boolean>;
+  /** "unconfirmed" until the person answers; asking again with the same state picks up the answer. */
+  readonly askApproval: (
+    request: T3ApprovalRequest,
+  ) => Effect.Effect<"accepted" | "declined" | "unconfirmed">;
   readonly captureResult: (
     toolName: string,
   ) => Effect.Effect<((output: Record<string, unknown>) => Effect.Effect<void>) | undefined>;

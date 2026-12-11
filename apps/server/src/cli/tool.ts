@@ -1,6 +1,5 @@
 import { isProviderSendTurnSupportedImageMimeType } from "@t3tools/contracts";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -12,14 +11,12 @@ import * as McpSchema from "effect/ai/McpSchema";
 import { Argument, Command, Flag } from "effect/cli";
 
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
-import { projectLocationFlags } from "./config.ts";
 import {
   printJson,
   reportThreadErrors,
   ThreadToolFailedError,
   ThreadUsageError,
   toolFailureDetail,
-  withThreadTools,
 } from "./thread.ts";
 
 const decodeArguments = Schema.decodeUnknownEffect(
@@ -27,7 +24,7 @@ const decodeArguments = Schema.decodeUnknownEffect(
 );
 
 const USAGE =
-  "Usage: t3 tool [--session-file <path>] [--full-result] [<tool> [<arguments-json> | -]]";
+  "Usage: t3 tool --session-file <path> [--full-result] [<tool> [<arguments-json> | -]]";
 const decodeThreadSession = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -61,25 +58,6 @@ const readArguments = Effect.fn("cli.tool.readArguments")(function* (argument: s
     ),
   );
 });
-
-/**
- * A thread's tools default an omitted `threadId` to the calling thread. This session belongs to
- * no thread, so the agent's own thread fills that default in.
- */
-export const withCallingThread = (
-  tool: McpSchema.Tool,
-  args: Readonly<Record<string, unknown>>,
-  callingThread: string | undefined,
-): Readonly<Record<string, unknown>> => {
-  if (callingThread === undefined || callingThread === "" || "threadId" in args) return args;
-  const schema = tool.inputSchema as {
-    readonly properties?: Readonly<Record<string, unknown>>;
-    readonly required?: ReadonlyArray<string>;
-  };
-  const optionalThreadId =
-    schema.properties?.threadId !== undefined && !(schema.required ?? []).includes("threadId");
-  return optionalThreadId ? { ...args, threadId: callingThread } : args;
-};
 
 type CallResult = {
   readonly isError?: boolean;
@@ -115,10 +93,8 @@ const saveResultImages = Effect.fn("cli.tool.saveResultImages")(function* (resul
 });
 
 export const toolCommand = Command.make("tool", {
-  ...projectLocationFlags,
   sessionFile: Flag.String("session-file").pipe(
-    Flag.withDescription("Use the current agent turn's scoped session file."),
-    Flag.optional,
+    Flag.withDescription("The session file T3 Code gave this agent."),
   ),
   fullResult: Flag.Boolean("full-result").pipe(
     Flag.withDefault(false),
@@ -134,18 +110,18 @@ export const toolCommand = Command.make("tool", {
   ),
 }).pipe(
   Command.withDescription(
-    "List, describe, or call T3 Code's agent tools on the running server. In an agent's thread, a tool's optional threadId defaults to that thread.",
+    "For agents: list, describe, or call T3 Code's tools with the session file T3 Code supplies.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
-      const environment = yield* HostProcess.Environment;
-      const credential = yield* Option.match(flags.sessionFile, {
-        onNone: () => Effect.undefined,
-        onSome: (file) =>
-          FileSystem.FileSystem.use((fs) =>
-            fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")),
-          ),
-      });
+      const scoped = yield* FileSystem.FileSystem.use((fs) =>
+        fs.readFileString(flags.sessionFile),
+      ).pipe(Effect.option, Effect.map(Option.flatMap(decodeThreadSession)));
+      if (Option.isNone(scoped)) {
+        return yield* new ThreadUsageError({
+          detail: "T3 tool access is unavailable for this agent session.",
+        });
+      }
       const run = Effect.fn("cli.tool")(function* (session: McpToolSession) {
         const toolFailed = (tool: string) => (cause: { readonly message: string }) =>
           new ThreadToolFailedError({ tool, detail: cause.message });
@@ -171,11 +147,7 @@ export const toolCommand = Command.make("tool", {
             inputSchema: tool.inputSchema,
           });
         }
-        const args = withCallingThread(
-          tool,
-          yield* readArguments(flags.argumentsJson.value),
-          credential === undefined ? environment.T3CODE_THREAD_ID?.trim() : undefined,
-        );
+        const args = yield* readArguments(flags.argumentsJson.value);
         const result = (yield* session
           .call(tool.name, args)
           .pipe(Effect.mapError(toolFailed(tool.name)))) as CallResult;
@@ -194,18 +166,6 @@ export const toolCommand = Command.make("tool", {
           return yield* printJson(result.structuredContent);
         yield* Console.log(resultText(result));
       });
-      if (credential === undefined) {
-        return yield* withThreadTools(
-          { baseDir: flags.baseDir, json: true, clientLabel: "t3 tool" },
-          (_tools, session) => run(session),
-        );
-      }
-      const scoped = decodeThreadSession(credential);
-      if (Option.isNone(scoped)) {
-        return yield* new ThreadUsageError({
-          detail: "T3 tool access is unavailable for this agent session.",
-        });
-      }
       return yield* mcpToolSession({
         endpoint: scoped.value.endpoint.href,
         authorization: scoped.value.authorization,

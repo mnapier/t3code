@@ -463,6 +463,7 @@ export function layerWithRegistry<Error>(
         layerStores,
         ProviderInstallationGate.layer,
         ThreadCommandExecutor.layer,
+        layerServerConfig,
       ),
     ),
   );
