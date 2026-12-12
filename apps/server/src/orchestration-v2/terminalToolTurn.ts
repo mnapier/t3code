@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- The session file is named by a synchronous hash of the thread id.
 import * as NodeCrypto from "node:crypto";
 
 import type {

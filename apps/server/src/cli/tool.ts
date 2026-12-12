@@ -54,7 +54,8 @@ const readArguments = Effect.fn("cli.tool.readArguments")(function* (argument: s
       : argument;
   return yield* decodeArguments(text).pipe(
     Effect.mapError(
-      () => new ThreadUsageError({ detail: "The tool arguments must be a JSON object." }),
+      (cause) =>
+        new ThreadUsageError({ detail: "The tool arguments must be a JSON object.", cause }),
     ),
   );
 });
