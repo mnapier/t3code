@@ -13,8 +13,8 @@ import type {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type {
-  ProviderAdapterV2RuntimePolicy,
-  ProviderAdapterV2TurnInput,
+  ProviderAdapterRuntimePolicy,
+  ProviderAdapterTurnInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { t3ToolCliFallbackInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
@@ -45,7 +45,7 @@ const encodeSessionFile = Schema.encodeEffect(
 const APPROVAL_WAIT = "45 seconds";
 
 export type TerminalToolTurnInput = Pick<
-  ProviderAdapterV2TurnInput,
+  ProviderAdapterTurnInput,
   | "threadId"
   | "runId"
   | "runOrdinal"
@@ -70,7 +70,7 @@ interface PrepareTerminalToolTurnInput {
   readonly pendingApprovals: Map<RuntimeRequestId, Deferred.Deferred<boolean>>;
 }
 
-function allowsTerminalTools(policy: ProviderAdapterV2RuntimePolicy): boolean {
+function allowsTerminalTools(policy: ProviderAdapterRuntimePolicy): boolean {
   const sandbox = Predicate.isObject(policy.sandboxPolicy)
     ? Reflect.get(policy.sandboxPolicy, "type")
     : policy.sandboxPolicy;
