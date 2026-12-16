@@ -1,18 +1,18 @@
 import { type RemoteOpenTarget } from "@t3tools/contracts";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as NetService from "@t3tools/shared/Net";
 import { readTailscaleSshEnabled, readTailscaleStatus } from "@t3tools/tailscale";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { readPortListeners } from "../process/tcpListenAddresses.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import { makeStaleWhileRevalidate } from "./staleWhileRevalidate.ts";
 
 const SSH_PORT = 22;
-// Host addresses carry no zone, so dialing one leaves through an arbitrary interface.
-const IPV6_LINK_LOCAL = /^fe[89ab][0-9a-f]:/i;
 const TARGETS_CACHE_TTL = "60 seconds";
 
 export class RemoteOpenTargets extends Context.Service<
@@ -27,12 +27,8 @@ export class RemoteOpenTargets extends Context.Service<
 /** @public */
 export const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const net = yield* NetService.NetService;
-
-  const sshdListensOnAny = (addresses: Iterable<string>) =>
-    Effect.forEach(addresses, (address) => net.hasListenerOnHost(SSH_PORT, address), {
-      concurrency: "unbounded",
-    }).pipe(Effect.map((listening) => listening.includes(true)));
+  const fileSystem = yield* FileSystem.FileSystem;
+  const processRunner = yield* ProcessRunner.ProcessRunner;
 
   const discoverTargets = Effect.gen(function* () {
     const username = yield* HostProcess.Username;
@@ -50,13 +46,17 @@ export const make = Effect.gen(function* () {
       ...hostAddresses.filter(isTailnetHost),
     ]);
 
+    const sshdListensOn = yield* readPortListeners(SSH_PORT).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
+    );
     const targets: Array<RemoteOpenTarget> = [];
 
-    // Probe the addresses each peer dials: sshd may be bound (ListenAddress) to
+    // Check the addresses each peer dials: sshd may be bound (ListenAddress) to
     // loopback, the LAN or the tailnet alone, and Tailscale SSH needs no sshd.
     if (magicDnsName !== null) {
       const sshRoute =
-        (yield* sshdListensOnAny(tailnetAddresses)) ||
+        [...tailnetAddresses].some(sshdListensOn) ||
         (yield* readTailscaleSshEnabled.pipe(
           Effect.orElseSucceed(() => false),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -70,16 +70,15 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    // Dialing a VPN tunnel address can loop inside the VPN client (Zscaler on macOS).
+    // LAN peers cannot reach a VPN tunnel address.
     const tunnelAddresses = yield* yield* HostProcess.TunnelAddresses;
     const lanAddresses = hostAddresses.filter(
       (address) =>
         !isLocalLoopbackHost(address) &&
-        !IPV6_LINK_LOCAL.test(address) &&
         !tailnetAddresses.has(address) &&
         !tunnelAddresses.has(address),
     );
-    if (!(yield* sshdListensOnAny(lanAddresses))) return targets;
+    if (!lanAddresses.some(sshdListensOn)) return targets;
 
     // hostname() may be an FQDN; mDNS always uses <first-label>.local.
     const hostname = yield* HostProcess.Hostname;
@@ -95,7 +94,7 @@ export const make = Effect.gen(function* () {
     return targets;
   });
 
-  // Advertised on every client connect; probing sshd and tailscaled is slow
+  // Advertised on every client connect; checking sshd and tailscaled is slow
   // on a loaded host, so serve the last result while it refreshes.
   const cachedTargets = yield* makeStaleWhileRevalidate(discoverTargets, TARGETS_CACHE_TTL);
 
