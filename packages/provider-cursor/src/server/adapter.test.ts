@@ -1651,7 +1651,7 @@ describe("CursorAdapter", () => {
               delivery: "message_text",
               detail: "Background command completed (exit 0): sleep 6",
               notification: {
-                source: { kind: "command" },
+                source: { kind: "command", commandCount: 1 },
                 outcome: "completed",
                 summary: 'Command "sleep 6" finished (exit 0)',
                 detail: "sleep 6",
@@ -1663,7 +1663,7 @@ describe("CursorAdapter", () => {
               delivery: "message_text",
               detail: "Background command completed (exit 1): sleep 8\n\nOutput: /terminals/8.txt",
               notification: {
-                source: { kind: "command" },
+                source: { kind: "command", commandCount: 1 },
                 outcome: "failed",
                 summary: 'Command "sleep 8" failed (exit 1)',
                 detail: "sleep 8",
@@ -2066,9 +2066,21 @@ describe("CursorAdapter", () => {
           yield* fileSystem.writeFileString(path.join(dir, "SKILL.md"), body);
         }
 
+        const plugin = path.join(workspace, ".cursor", "plugins", "local", "acme", "skills");
+        for (const [name, metadata] of [
+          ["deploy", "name: acme-deploy"],
+          ["private", "user-invocable: false"],
+        ] as const) {
+          yield* fileSystem.makeDirectory(path.join(plugin, name), { recursive: true });
+          yield* fileSystem.writeFileString(
+            path.join(plugin, name, "SKILL.md"),
+            `---\n${metadata}\n---\n`,
+          );
+        }
+
         const turn = yield* thread.startTurn("Review the code.");
-        yield* turn.steer("$review Look at the tests instead.");
-        assert.deepEqual(steered, ["/review Look at the tests instead."]);
+        yield* turn.steer("$review $acme-deploy $private Look at the tests instead.");
+        assert.deepEqual(steered, ["/review /acme-deploy $private Look at the tests instead."]);
         assert.equal(cancelled, 0);
 
         yield* turn.steer("$grill-me My plan.");
