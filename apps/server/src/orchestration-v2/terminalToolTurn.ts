@@ -1,15 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The session file is named by a synchronous hash of the thread id.
 import * as NodeCrypto from "node:crypto";
 
+import type { ProviderSessionId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ExecutionNode,
   OrchestrationV2ProviderTurn,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
-  ProviderSessionId,
-  RuntimeRequestId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type {

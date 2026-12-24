@@ -1,4 +1,4 @@
-import { isProviderSendTurnSupportedImageMimeType } from "@t3tools/contracts";
+import { isProviderSendTurnSupportedImageMimeType } from "@t3tools/contracts/chatAttachment";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -8,7 +8,9 @@ import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
-import { Argument, Command, Flag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import {
