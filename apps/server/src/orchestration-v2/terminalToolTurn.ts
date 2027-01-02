@@ -17,7 +17,10 @@ import type {
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { t3ToolCliFallbackInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
-import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import {
+  isCaptainSession,
+  type McpProviderSessionConfig,
+} from "@t3tools/provider-core/server/mcpSession";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
@@ -88,6 +91,8 @@ export const prepareTerminalToolTurn = Effect.fn("prepareTerminalToolTurn")(func
   const sessions = yield* McpProviderSessions.McpProviderSessions;
   const config = yield* sessions.read(threadId);
   if (config?.providerInstanceId !== providerThread.providerInstanceId) return undefined;
+  // A captain has no shell to run the command, and hears nothing from T3 Code but its brief.
+  if (isCaptainSession(config)) return undefined;
   const path = yield* Path.Path;
   const sessionFile = path.join(
     input.stateDir,

@@ -3684,6 +3684,15 @@ it.effect("offers CLI tools to a Codex turn with thread-scoped approvals and rev
         assert.equal(yield* offeredInstructions, offered);
         assert.isFalse(yield* fs.exists(sessionFile));
       }
+      const mcpSession = (yield* sessions.read(threadId))!;
+      yield* sessions.set({
+        ...mcpSession,
+        capabilities: new Set([...(mcpSession.capabilities ?? []), "captain"]),
+      });
+      yield* runtime.startTurn(turnInput);
+      assert.isUndefined(yield* offeredInstructions);
+      assert.isFalse(yield* fs.exists(sessionFile));
+      yield* sessions.set(mcpSession);
       yield* runtime.startTurn(turnInput);
       assert.equal(yield* offeredInstructions, offered);
       const readToken = fs
