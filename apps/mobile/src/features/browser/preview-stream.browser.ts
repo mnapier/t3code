@@ -1,6 +1,7 @@
 import {
   createPreviewFramePainter,
   createPreviewStreamClient,
+  PREVIEW_STREAM_TOUCH_HOLD_MS,
   previewStreamModifiers,
   previewStreamShortcutEditsInput,
   type PreviewStreamClient,
@@ -125,7 +126,10 @@ export function start(configuration: PreviewStreamConfiguration) {
     last: PointerEvent;
     readonly startedInPage: boolean;
     panning: boolean;
+    /** The left button is down in the page, so moving drags. */
+    held: boolean;
   } | null = null;
+  let holdTimer: ReturnType<typeof setTimeout> | null = null;
   let lastTap: {
     time: number;
     x: number;
@@ -143,7 +147,12 @@ export function start(configuration: PreviewStreamConfiguration) {
     sendPictureInPictureFrame();
   });
   const send = (message: PreviewStreamInput) => client?.send(message) ?? false;
+  const cancelHold = () => {
+    if (holdTimer !== null) clearTimeout(holdTimer);
+    holdTimer = null;
+  };
   const clearInput = () => {
+    cancelHold();
     if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
     if (mouseFrame !== null) cancelAnimationFrame(mouseFrame);
     wheelFrame = mouseFrame = null;
@@ -377,6 +386,19 @@ export function start(configuration: PreviewStreamConfiguration) {
     clickCount,
     modifiers: previewStreamModifiers(event),
   });
+  const pressHeldTouch = () => {
+    holdTimer = null;
+    if (!touch) return;
+    const { start } = touch;
+    const point = pagePoint(start.clientX, start.clientY, false);
+    if (!point) return;
+    touch.held = true;
+    flushWheel();
+    mouseButtons = 1;
+    mouseClicks.left = countClick(start, "left");
+    send(mouseInput(start, point, "move", "none", 0, 0));
+    send(mouseInput(start, point, "down", "left", 1));
+  };
   const onPointerDown = (event: PointerEvent) => {
     if (control?.controller !== "you") return;
     if (!event.isPrimary) return;
@@ -395,11 +417,19 @@ export function start(configuration: PreviewStreamConfiguration) {
       return;
     }
     const point = pagePoint(event.clientX, event.clientY, false);
-    touch = { start: event, last: event, startedInPage: point !== null, panning: false };
+    touch = {
+      start: event,
+      last: event,
+      startedInPage: point !== null,
+      panning: false,
+      held: false,
+    };
+    cancelHold();
     if (!point) {
       probe = null;
       return;
     }
+    holdTimer = setTimeout(pressHeldTouch, PREVIEW_STREAM_TOUCH_HOLD_MS);
     const cached = probeCache;
     const reuse =
       cached !== null &&
@@ -455,8 +485,12 @@ export function start(configuration: PreviewStreamConfiguration) {
       return;
     }
     touch.panning = true;
+    cancelHold();
     const point = pagePoint(event.clientX, event.clientY, true);
-    if (point) {
+    if (point && touch.held) {
+      pendingMouse = mouseInput(event, point, "move", "left", 1, 0);
+      mouseFrame ??= requestAnimationFrame(flushMouse);
+    } else if (point) {
       queueWheel(
         point,
         (touch.last.clientX - event.clientX) * point.scale,
@@ -488,7 +522,9 @@ export function start(configuration: PreviewStreamConfiguration) {
     }
     const ended = touch;
     if (!ended || ended.start.pointerId !== event.pointerId) return;
+    cancelHold();
     touch = null;
+    if (ended.held) releaseMouse(event, cancelled);
     const answered = probe;
     // A release can land past the slop with no pointermove before it.
     const moved =
@@ -503,6 +539,7 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (answered?.editable === true) input.focus({ preventScroll: true });
     else if (answered?.editable === false) input.blur();
     if (answered) answered.end = answered.editable === null ? "late" : "acted";
+    if (ended.held) return;
     flushWheel();
     const clickCount = countClick(event, "left");
     const at = { x: point.x, y: point.y, modifiers: 0 };
@@ -702,6 +739,7 @@ export function start(configuration: PreviewStreamConfiguration) {
       visualViewport?.removeEventListener("resize", followVisualViewport);
       visualViewport?.removeEventListener("scroll", followVisualViewport);
       if (resizeTimer !== null) clearTimeout(resizeTimer);
+      cancelHold();
       if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
       if (mouseFrame !== null) cancelAnimationFrame(mouseFrame);
       if (agentCursorTimer !== null) clearTimeout(agentCursorTimer);

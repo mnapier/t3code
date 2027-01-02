@@ -403,6 +403,59 @@ describe("ServerBrowserSurface frames", () => {
     ]);
   });
 
+  it("drags the page after a touch hold and scrolls it on a quick swipe", async () => {
+    setup();
+    const { screen, canvas } = await renderSurface("you");
+    await using _screen = screen;
+    canvas.width = 400;
+    canvas.height = 300;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    await act(() => {
+      mocks.painted?.();
+      handlers.onViewport({ width: 400, height: 300 });
+    });
+    const rect = canvas.getBoundingClientRect();
+    const touch = (type: string, offset: number, pointerId = 7) =>
+      canvas.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId,
+          isPrimary: pointerId === 7,
+          pointerType: "touch",
+          buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0,
+          clientX: rect.left + rect.width / 2 + offset,
+          clientY: rect.top + rect.height / 2,
+          bubbles: true,
+        }),
+      );
+    const mouse = () => mocks.sent.filter((entry) => entry.type === "mouse");
+
+    touch("pointerdown", 0);
+    touch("pointermove", 40);
+    touch("pointerup", 40);
+    await vi.waitFor(() => expect(mocks.sent.some((entry) => entry.type === "wheel")).toBe(true));
+    expect(mouse()).toEqual([]);
+
+    for (const end of ["pointerup", "pointercancel"]) {
+      mocks.sent.length = 0;
+      touch("pointerdown", 0);
+      await vi.waitFor(() => expect(mouse().at(-1)).toMatchObject({ action: "down", buttons: 1 }));
+      const startX = mouse().at(-1)!.x;
+      touch("pointermove", 40);
+      // Another finger leaving must not drop what the first one holds.
+      touch("pointercancel", 0, 8);
+      touch(end, 40);
+      expect(mouse().slice(-2), end).toMatchObject([
+        { action: "move", button: "left", buttons: 1 },
+        { action: "up", button: "left", buttons: 0 },
+      ]);
+      expect(mouse().at(-1)!.x, end).toBeGreaterThan(startX);
+      expect(
+        mocks.sent.some((entry) => entry.type === "wheel"),
+        end,
+      ).toBe(false);
+    }
+  });
+
   it("retains dialog drafts across reconnects only when the dialog instance ID matches", async () => {
     setup();
     const { screen } = await renderSurface("you");

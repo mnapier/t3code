@@ -1,6 +1,7 @@
 import {
   createPreviewFramePainter,
   createPreviewStreamClient,
+  PREVIEW_STREAM_TOUCH_HOLD_MS,
   previewStreamControlLabel,
   previewStreamModifiers,
   previewStreamShortcutEditsInput,
@@ -100,6 +101,8 @@ interface TouchGesture {
   lastY: number;
   readonly startedInPage: boolean;
   panning: boolean;
+  /** The left button is down in the page, so moving drags. */
+  held: boolean;
 }
 
 interface TouchProbe {
@@ -291,6 +294,7 @@ export function ServerBrowserSurface(props: {
     count: number;
   } | null>(null);
   const touchRef = useRef<TouchGesture | null>(null);
+  const touchHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const probeRef = useRef<TouchProbe | null>(null);
   const lastProbeRef = useRef<{ x: number; y: number; editable: boolean; at: number } | null>(null);
   const downloadReady = useEffectEvent((download: PreviewStreamDownload) =>
@@ -329,8 +333,14 @@ export function ServerBrowserSurface(props: {
     inputFrameRef.current = null;
   };
 
+  const cancelTouchHold = () => {
+    if (touchHoldTimerRef.current !== null) clearTimeout(touchHoldTimerRef.current);
+    touchHoldTimerRef.current = null;
+  };
+
   const clearInput = () => {
     cancelInputFrame();
+    cancelTouchHold();
     pendingMoveRef.current = pendingWheelRef.current = null;
     mouseButtonsRef.current = 0;
     mouseClicksRef.current = { left: 1, middle: 1, right: 1, none: 1 };
@@ -364,7 +374,7 @@ export function ServerBrowserSurface(props: {
     pressedKeysRef.current.clear();
   };
 
-  const releaseHeldInput = () => {
+  const releaseHeldButtons = () => {
     if (controlRef.current?.controller !== "you") return;
     let buttons = mouseButtonsRef.current;
     if (buttons !== 0) {
@@ -387,6 +397,10 @@ export function ServerBrowserSurface(props: {
         });
       }
     }
+  };
+
+  const releaseHeldInput = () => {
+    releaseHeldButtons();
     releaseHeldKeys();
   };
 
@@ -717,6 +731,21 @@ export function ServerBrowserSurface(props: {
     return () => canvas.removeEventListener("wheel", onWheel);
   }, [pagePoint, queueWheel]);
 
+  const pressHeldTouch = (touch: TouchGesture, time: number) => {
+    touchHoldTimerRef.current = null;
+    const point = pagePoint(touch.startX, touch.startY, false);
+    if (!point || touchRef.current !== touch) return;
+    touch.held = true;
+    flushInput();
+    const clickCount = countClick("left", touch.startX, touch.startY, time);
+    mouseButtonsRef.current = 1;
+    mouseClicksRef.current.left = clickCount;
+    lastMousePointRef.current = { x: point.x, y: point.y };
+    const at = { x: point.x, y: point.y, modifiers: 0 };
+    send({ type: "mouse", action: "move", ...at, button: "none", buttons: 0, clickCount: 0 });
+    send({ type: "mouse", action: "down", ...at, button: "left", buttons: 1, clickCount });
+  };
+
   const handlePointer = (event: PointerEvent<HTMLCanvasElement>) => {
     if (controlRef.current?.controller !== "you") return;
     // Thumb buttons drive this tab's history in handleMouseUp, never the page.
@@ -725,14 +754,18 @@ export function ServerBrowserSurface(props: {
     const cancelled = type === "pointercancel";
     const touch = touchRef.current;
     if (cancelled && touch?.pointerId === pointerId) {
+      cancelTouchHold();
       touchRef.current = probeRef.current = null;
+      if (touch.held) releaseHeldButtons();
       return;
     }
-    if (event.pointerType === "touch" && !cancelled) {
+    if (event.pointerType === "touch") {
+      if (cancelled) return;
       const point = pagePoint(clientX, clientY, type === "pointermove");
       if (type === "pointerdown") {
         if (!event.isPrimary) return;
-        touchRef.current = {
+        cancelTouchHold();
+        const started: TouchGesture = {
           pointerId,
           startX: clientX,
           startY: clientY,
@@ -740,7 +773,15 @@ export function ServerBrowserSurface(props: {
           lastY: clientY,
           startedInPage: point !== null,
           panning: false,
+          held: false,
         };
+        touchRef.current = started;
+        const time = event.timeStamp;
+        if (point)
+          touchHoldTimerRef.current = setTimeout(
+            () => pressHeldTouch(started, time),
+            PREVIEW_STREAM_TOUCH_HOLD_MS,
+          );
         const last = lastProbeRef.current;
         const reusable =
           point &&
@@ -764,7 +805,21 @@ export function ServerBrowserSurface(props: {
       if (type === "pointermove") {
         if (!touch.panning && !moved) return;
         touch.panning = true;
-        if (point)
+        cancelTouchHold();
+        if (point && touch.held) {
+          lastMousePointRef.current = { x: point.x, y: point.y };
+          pendingMoveRef.current = {
+            type: "mouse",
+            action: "move",
+            x: point.x,
+            y: point.y,
+            button: "left",
+            buttons: 1,
+            clickCount: 0,
+            modifiers: 0,
+          };
+          scheduleFlush();
+        } else if (point)
           queueWheel(
             point,
             (touch.lastX - clientX) * point.scale,
@@ -775,7 +830,13 @@ export function ServerBrowserSurface(props: {
         touch.lastY = clientY;
         return;
       }
+      cancelTouchHold();
       touchRef.current = null;
+      if (touch.held) {
+        const end = pagePoint(clientX, clientY, true);
+        if (end) lastMousePointRef.current = { x: end.x, y: end.y };
+        releaseHeldButtons();
+      }
       const probe = probeRef.current;
       // A release can land past the slop with no pointermove before it.
       if (touch.panning || moved || !touch.startedInPage) {
@@ -788,6 +849,7 @@ export function ServerBrowserSurface(props: {
       else if (probe?.editable === false) inputRef.current?.blur();
       if (probe && !probe.answered) probe.tapped = true;
       else probeRef.current = null;
+      if (touch.held) return;
       flushInput();
       const clickCount = countClick("left", clientX, clientY, event.timeStamp);
       const at = { x: point.x, y: point.y, modifiers: 0 };
@@ -1016,7 +1078,7 @@ export function ServerBrowserSurface(props: {
         ) : null}
         <canvas
           ref={canvasRef}
-          className="block size-full touch-none object-contain"
+          className="block size-full touch-none object-contain select-none [-webkit-touch-callout:none]"
           onPointerDown={handlePointer}
           onPointerMove={handlePointer}
           onPointerUp={handlePointer}

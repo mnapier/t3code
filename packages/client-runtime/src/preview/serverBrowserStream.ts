@@ -10,6 +10,8 @@ import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 export const PREVIEW_STREAM_BASE_PATH = "/api/preview-stream";
+/** A finger held still this long presses the mouse, so moving it drags instead of scrolling. */
+export const PREVIEW_STREAM_TOUCH_HOLD_MS = 400;
 
 export interface PreviewStreamViewport {
   readonly width: number;
